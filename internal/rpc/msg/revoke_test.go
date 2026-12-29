@@ -149,16 +149,20 @@ func TestRevokeMsg_SystemAdmin(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. When the administrator revokes a single chat message under his own ID, the
-// notification goes from him to the receiver only. The sender is not told and keeps seeing the message.
-func TestKnownIssue_AdminRevokeDoesNotTellTheSender(t *testing.T) {
-	h := newMT(t)
-	h.put(mtSingle, mtSingleMsg("alice", "bob", "x"))
-	_, err := h.s.RevokeMsg(h.ctx("imAdmin"), revokeReq("imAdmin", mtSingle, 1))
-	require.NoError(t, err)
-	notes := h.notifications(constant.MsgRevokeNotification)
-	require.Len(t, notes, 1)
-	require.Equal(t, []string{"imAdmin", "bob"}, []string{notes[0].SendID, notes[0].RecvID})
+// The notification goes through the conversation of the two users, so both of them learn about it.
+func TestRevokeMsg_SystemAdminTellsBothSidesOfASingleChat(t *testing.T) {
+	for _, actAs := range []string{"imAdmin", "alice", "bob"} {
+		h := newMT(t)
+		h.put(mtSingle, mtSingleMsg("alice", "bob", "x"))
+		_, err := h.s.RevokeMsg(h.ctx("imAdmin"), revokeReq(actAs, mtSingle, 1))
+		require.NoError(t, err)
+		require.Equal(t, actAs, h.stored(mtSingle, 1).Revoke.UserID)
+		notes := h.notifications(constant.MsgRevokeNotification)
+		require.Len(t, notes, 1)
+		require.Equal(t, []string{"alice", "bob"}, []string{notes[0].SendID, notes[0].RecvID})
+		require.Equal(t, "n_alice_bob", msgprocessor.GetConversationIDByMsg(notes[0]))
+		require.Equal(t, "imAdmin", mtTips[sdkws.RevokeMsgTips](t, notes[0]).RevokerUserID)
+	}
 }
 
 func TestRevokeMsg_InvalidRequests(t *testing.T) {
@@ -221,19 +225,25 @@ func TestRevokeMsg_NotificationAccountMessageByUser(t *testing.T) {
 	require.Empty(t, h.store.written())
 }
 
-// KNOWN ISSUE, current behavior. A message which was deleted for everyone comes back as an empty placeholder and is
-// treated like a message. A user gets "internal error" and the administrator gets success, with a revoke record for
-// nothing and a notification that can not be sent. Both should get "record not found".
-func TestKnownIssue_RevokeOfDeletedMessageIsNotReportedAsMissing(t *testing.T) {
+// A message which was deleted for everyone comes back as an empty placeholder.
+func TestRevokeMsg_DeletedForEveryoneIsNotFound(t *testing.T) {
 	h := newReadMT(t)
 	h.store.docs[mtSingle][1] = &model.MsgInfoModel{}
-	_, err := h.s.RevokeMsg(h.ctx("alice"), revokeReq("alice", mtSingle, 1))
-	require.True(t, errs.ErrInternalServer.Is(err), "%v", err)
-
-	_, err = h.s.RevokeMsg(h.ctx("imAdmin"), revokeReq("alice", mtSingle, 1))
-	require.NoError(t, err)
-	require.NotNil(t, h.stored(mtSingle, 1).Revoke)
+	for _, op := range []string{"alice", "imAdmin"} {
+		_, err := h.s.RevokeMsg(h.ctx(op), revokeReq("alice", mtSingle, 1))
+		require.True(t, errs.ErrRecordNotFound.Is(err), "%s: %v", op, err)
+	}
+	require.Empty(t, h.store.written())
 	require.Empty(t, h.notifications(constant.MsgRevokeNotification))
+}
+
+// A user who deleted the message only for himself can still take it back from the others.
+func TestRevokeMsg_DeletedForSelf(t *testing.T) {
+	h := newReadMT(t)
+	h.store.docs[mtSingle][1].DelList = []string{"alice"}
+	_, err := h.s.RevokeMsg(h.ctx("alice"), revokeReq("alice", mtSingle, 1))
+	require.NoError(t, err)
+	require.Len(t, h.notifications(constant.MsgRevokeNotification), 1)
 }
 
 func modifyReq(id string, seq int64, content string) *pbmsg.ModifyMessageReq {
@@ -349,24 +359,12 @@ func TestModifyMessage_GroupRoles(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, "new", h.stored(mtGroup, 1).Msg.Content)
-			if tt.user == tt.sender || tt.user == "imAdmin" {
-				notes := h.notifications(constant.ModifyMessageNotification)
-				require.Len(t, notes, 1)
-				require.Equal(t, []string{tt.sender, "g1"}, []string{notes[0].SendID, notes[0].RecvID})
-			}
+			notes := h.notifications(constant.ModifyMessageNotification)
+			require.Len(t, notes, 1)
+			require.Equal(t, []string{tt.sender, "g1"}, []string{notes[0].SendID, notes[0].RecvID})
+			require.Equal(t, tt.user, mtTips[sdkws.ModifyMsgTips](t, notes[0]).UserID)
 		})
 	}
-}
-
-// KNOWN ISSUE, current behavior. The notification is sent in the name of the author while the request belongs to the
-// group admin, so the send check refuses it. The message is changed, but no client learns about it.
-func TestKnownIssue_ModifyByGroupAdminNotifiesNobody(t *testing.T) {
-	h := newMT(t)
-	h.put(mtGroup, mtGroupMsg("bob", "old"))
-	_, err := h.s.ModifyMessage(h.ctx("adam"), modifyReq(mtGroup, 1, "new"))
-	require.NoError(t, err)
-	require.Equal(t, "new", h.stored(mtGroup, 1).Msg.Content)
-	require.Empty(t, h.notifications(constant.ModifyMessageNotification))
 }
 
 // Notifications of the group have only a receiver, not a group ID.

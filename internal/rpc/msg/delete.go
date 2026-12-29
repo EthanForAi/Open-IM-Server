@@ -19,8 +19,10 @@ import (
 
 	"github.com/openimsdk/open-im-server/v3/pkg/authverify"
 	"github.com/openimsdk/protocol/constant"
+	"github.com/openimsdk/protocol/conversation"
 	"github.com/openimsdk/protocol/msg"
 	"github.com/openimsdk/protocol/sdkws"
+	"github.com/openimsdk/tools/errs"
 	"github.com/openimsdk/tools/log"
 	"github.com/openimsdk/tools/utils/timeutil"
 )
@@ -68,13 +70,21 @@ func (m *msgServer) DeleteMsgs(ctx context.Context, req *msg.DeleteMsgsReq) (*ms
 	if err := authverify.CheckAccess(ctx, req.UserID); err != nil {
 		return nil, err
 	}
+	var conv *conversation.Conversation
+	if req.DeleteSyncOpt.GetIsSyncOther() {
+		// load it before anything is deleted, without it nobody can be told
+		var err error
+		conv, err = m.conversationClient.GetConversation(ctx, req.ConversationID, req.UserID)
+		if err != nil {
+			if errs.ErrRecordNotFound.Is(err) && !authverify.IsAdmin(ctx) {
+				return nil, errs.ErrNoPermission.WrapMsg("user is not in the conversation", "userID", req.UserID, "conversationID", req.ConversationID)
+			}
+			return nil, err
+		}
+	}
 	isSyncSelf, isSyncOther := m.validateDeleteSyncOpt(req.DeleteSyncOpt)
 	if isSyncOther {
 		if err := m.MsgDatabase.DeleteMsgsPhysicalBySeqs(ctx, req.ConversationID, req.Seqs); err != nil {
-			return nil, err
-		}
-		conv, err := m.conversationClient.GetConversation(ctx, req.ConversationID, req.UserID)
-		if err != nil {
 			return nil, err
 		}
 		tips := &sdkws.DeleteMsgsTips{UserID: req.UserID, ConversationID: req.ConversationID, Seqs: req.Seqs}

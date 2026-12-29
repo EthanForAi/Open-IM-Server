@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openimsdk/open-im-server/v3/pkg/authverify"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/servererrs"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/model"
 	"github.com/openimsdk/open-im-server/v3/pkg/msgprocessor"
@@ -159,7 +160,8 @@ func (m *msgServer) ModifyMessage(ctx context.Context, req *msgpb.ModifyMessageR
 	if recvID == "" {
 		recvID = msg.RecvID
 	}
-	m.notificationSender.NotificationWithSessionType(ctx, msg.SendID, recvID, constant.ModifyMessageNotification, msg.SessionType, tips)
+	// the author may be somebody else than the group admin who made the request
+	m.notificationSender.NotificationWithSessionType(authverify.WithTempAdmin(ctx), msg.SendID, recvID, constant.ModifyMessageNotification, msg.SessionType, tips)
 	return &msgpb.ModifyMessageResp{
 		ModifiedTime:  modifyValue.ModifiedTime,
 		ModifiedCount: modifyValue.ModifiedCount,

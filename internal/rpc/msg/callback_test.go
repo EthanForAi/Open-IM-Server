@@ -295,14 +295,15 @@ func TestWebhookBeforeMsgModify_DeniedType(t *testing.T) {
 	require.Empty(t, h.called(hook, cbapi.CallbackBeforeMsgModifyCommand))
 }
 
-// KNOWN ISSUE, current behavior. The offline push info of the reply is copied into the struct of the message. Most
-// messages have none, so this dereferences nil and the request fails with a panic. It should set the field instead.
-func TestKnownIssue_ModifyOfflinePushInfoPanicsWhenMessageHasNone(t *testing.T) {
+func TestWebhookBeforeMsgModify_OfflinePushInfoOfMessageWithoutOne(t *testing.T) {
 	h := newMT(t)
 	h.startHook(map[string]string{cbapi.CallbackBeforeMsgModifyCommand: `{"offlinePushInfo":{"title":"T"}}`})
 	h.s.config.WebhooksConfig.BeforeMsgModify = config.BeforeConfig{Enable: true, Timeout: 5}
-	require.Panics(t, func() { _, _ = h.s.SendMsg(h.ctx("alice"), singleReq("alice", "bob")) })
-	require.Empty(t, h.store.queuedMsgs())
+	_, err := h.s.SendMsg(h.ctx("alice"), singleReq("alice", "bob"))
+	require.NoError(t, err)
+	queued := h.store.queuedMsgs()
+	require.Len(t, queued, 1)
+	require.Equal(t, "T", queued[0].msg.OfflinePushInfo.GetTitle())
 }
 
 func TestGetContent(t *testing.T) {
