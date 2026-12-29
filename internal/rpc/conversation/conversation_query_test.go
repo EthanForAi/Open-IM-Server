@@ -384,20 +384,21 @@ func TestGetSortedConversationList_WithoutMessagesAndUnknownUsers(t *testing.T) 
 	require.Empty(t, resp.ConversationElems[2].MsgInfo.GroupName)
 }
 
-// KNOWN ISSUE, current behavior. The list is sorted through a map keyed by time, so of two conversations with the same
-// time only one is returned. Both must be in the list.
-func TestKnownIssue_SortedListDropsConversationsWithSameTime(t *testing.T) {
+// Conversations with the same time are all returned, in an order which does not change between pages.
+func TestGetSortedConversationList_SameTime(t *testing.T) {
 	h := newConvSortedHarness(t)
-	h.msgs.latest["sn_alice_system"].SendTime = h.msgs.latest["si_alice_bob"].SendTime
-	resp, err := h.GetSortedConversationList(convAs("alice"), convPage("alice", 1, 10))
-	require.NoError(t, err)
-	require.Len(t, resp.ConversationElems, 3)
-	require.EqualValues(t, 4, resp.ConversationTotal)
+	for _, msg := range h.msgs.latest {
+		msg.SendTime = 400
+	}
+	for page, want := range map[int32][]string{1: {"sg_g1", "si_alice_carol", "si_alice_bob"}, 2: {"sn_alice_system"}} {
+		resp, err := h.GetSortedConversationList(convAs("alice"), convPage("alice", page, 3))
+		require.NoError(t, err)
+		require.Equal(t, want, convElemIDs(resp))
+		require.EqualValues(t, 4, resp.ConversationTotal)
+	}
 }
 
-// KNOWN ISSUE, current behavior. ConversationTotal counts the latest messages, so conversations without a message are
-// missing from it and a client which pages by the total stops too early. The total must be 2.
-func TestKnownIssue_SortedListTotalIgnoresConversationsWithoutMessages(t *testing.T) {
+func TestGetSortedConversationList_TotalIncludesConversationsWithoutMessages(t *testing.T) {
 	h := newConvHarness(t, nil)
 	h.own("alice", &model.Conversation{ConversationID: "a", CreateTime: time.UnixMilli(1)}, &model.Conversation{ConversationID: "b", CreateTime: time.UnixMilli(2)})
 	h.msgs.maxSeqs = map[string]int64{"a": 1}
@@ -405,20 +406,19 @@ func TestKnownIssue_SortedListTotalIgnoresConversationsWithoutMessages(t *testin
 	resp, err := h.GetSortedConversationList(convAs("alice"), convPage("alice", 1, 10))
 	require.NoError(t, err)
 	require.Len(t, resp.ConversationElems, 2)
-	require.EqualValues(t, 1, resp.ConversationTotal)
+	require.EqualValues(t, 2, resp.ConversationTotal)
 }
 
-// KNOWN ISSUE, current behavior. The requested IDs are not limited to the conversations of the user before the sequences
-// are read, so the totals tell alice how many messages bob and carol exchanged. Only 0 unread and 1 conversation are hers.
-func TestKnownIssue_SortedListTotalsIncludeConversationsOfOthers(t *testing.T) {
+// The totals must not tell alice how many messages bob and carol exchanged. An ID given twice counts once.
+func TestGetSortedConversationList_IgnoresConversationsOfOthers(t *testing.T) {
 	h := newConvSortedHarness(t)
 	h.msgs.maxSeqs["si_bob_carol"] = 40
 	h.msgs.latest["si_bob_carol"] = &sdkws.MsgData{SessionType: constant.SingleChatType, SendID: "bob", RecvID: "carol", SendTime: 9}
-	resp, err := h.GetSortedConversationList(convAs("alice"), convPage("alice", 1, 10, "si_alice_bob", "si_bob_carol"))
+	resp, err := h.GetSortedConversationList(convAs("alice"), convPage("alice", 1, 10, "si_alice_carol", "si_bob_carol", "si_alice_carol"))
 	require.NoError(t, err)
-	require.Equal(t, []string{"si_alice_bob"}, convElemIDs(resp))
-	require.EqualValues(t, 40, resp.UnreadTotal)
-	require.EqualValues(t, 2, resp.ConversationTotal)
+	require.Equal(t, []string{"si_alice_carol"}, convElemIDs(resp))
+	require.EqualValues(t, 3, resp.UnreadTotal)
+	require.EqualValues(t, 1, resp.ConversationTotal)
 }
 
 func TestGetFullOwnerConversationIDs(t *testing.T) {
