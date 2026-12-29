@@ -18,6 +18,7 @@ import (
 	"context"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/database"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/model"
+	"regexp"
 	"time"
 
 	"github.com/openimsdk/tools/db/mongoutil"
@@ -64,7 +65,7 @@ func (l *LogMgo) Create(ctx context.Context, log []*model.Log) error {
 func (l *LogMgo) Search(ctx context.Context, keyword string, start time.Time, end time.Time, pagination pagination.Pagination) (int64, []*model.Log, error) {
 	filter := bson.M{"create_time": bson.M{"$gte": start, "$lte": end}}
 	if keyword != "" {
-		filter["user_id"] = bson.M{"$regex": keyword}
+		filter["user_id"] = bson.M{"$regex": regexp.QuoteMeta(keyword)}
 	}
 	return mongoutil.FindPage[*model.Log](ctx, l.coll, filter, pagination, options.Find().SetSort(bson.M{"create_time": -1}))
 }

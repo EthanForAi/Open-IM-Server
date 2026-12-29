@@ -16,6 +16,7 @@ package mgo
 
 import (
 	"context"
+	"regexp"
 	"time"
 
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/database"
@@ -115,12 +116,12 @@ func (u *UserMgo) PageFindUserWithKeyword(
 		userConditions := []bson.M{}
 		if userID != "" {
 			// Use regex for userID
-			regexPattern := primitive.Regex{Pattern: userID, Options: "i"} // 'i' for case-insensitive matching
+			regexPattern := primitive.Regex{Pattern: regexp.QuoteMeta(userID), Options: "i"} // 'i' for case-insensitive matching
 			userConditions = append(userConditions, bson.M{"user_id": regexPattern})
 		}
 		if nickName != "" {
 			// Use regex for userName
-			regexPattern := primitive.Regex{Pattern: nickName, Options: "i"} // 'i' for case-insensitive matching
+			regexPattern := primitive.Regex{Pattern: regexp.QuoteMeta(nickName), Options: "i"} // 'i' for case-insensitive matching
 			userConditions = append(userConditions, bson.M{"nickname": regexPattern})
 		}
 		query["$and"] = append(query["$and"].([]bson.M), bson.M{"$or": userConditions})
