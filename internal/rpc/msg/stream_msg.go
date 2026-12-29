@@ -21,16 +21,24 @@ const (
 	StreamTimeoutEndMillisecond = int64(StreamTimeoutEnd / time.Millisecond)
 )
 
+// createStreamMsgHandler creates the record of a stream message and does nothing for other messages. Call it after the
+// send checks, so that a refused message leaves no record.
 func (m *msgServer) createStreamMsgHandler(ctx context.Context, msgData *sdkws.MsgData) error {
+	if msgData.ContentType != constant.Stream {
+		return nil
+	}
 	var elem apistruct.StreamMsgElem
 	if err := json.Unmarshal(msgData.Content, &elem); err != nil {
 		return errs.ErrArgs.WrapMsg("stream msg content is invalid", "content", string(msgData.Content))
 	}
 	conversationID := msgprocessor.GetConversationIDByMsg(msgData)
-	if _, err := m.StreamMsgDatabase.GetStreamMsg(ctx, conversationID, msgData.ClientMsgID); err != nil {
+	if old, err := m.StreamMsgDatabase.GetStreamMsg(ctx, conversationID, msgData.ClientMsgID); err != nil {
 		if !errs.ErrRecordNotFound.Is(err) {
 			return err
 		}
+	} else if old.SendUserID != msgData.SendID || old.End {
+		// only a retry of the sender may replace the record
+		return errs.ErrNoPermission.WrapMsg("stream msg already exists", "conversationID", conversationID, "clientMsgID", msgData.ClientMsgID)
 	}
 	streamMsg := &cache.StreamMsg{
 		SendUserID:    msgData.SendID,

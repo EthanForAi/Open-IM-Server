@@ -142,6 +142,9 @@ func (m *msgServer) messageVerification(ctx context.Context, data *msg.SendMsgRe
 
 func (m *msgServer) encapsulateMsgData(msg *sdkws.MsgData) {
 	msg.ServerMsgID = GetMsgID(msg.SendID)
+	if msg.Options == nil {
+		msg.Options = make(map[string]bool, 10)
+	}
 	if msg.SendTime == 0 {
 		msg.SendTime = timeutil.GetCurrentTimestampByMill()
 	}
@@ -168,6 +171,10 @@ func (m *msgServer) encapsulateMsgData(msg *sdkws.MsgData) {
 	}
 }
 
+func isNotificationContentType(contentType int32) bool {
+	return contentType >= constant.NotificationBegin && contentType <= constant.NotificationEnd
+}
+
 func GetMsgID(sendID string) string {
 	t := timeutil.GetCurrentTimeFormatted()
 	return encrypt.Md5(t + "-" + sendID + "-" + strconv.Itoa(rand.Int()))
@@ -187,7 +194,6 @@ func (m *msgServer) modifyMessageByUserMessageReceiveOpt(ctx context.Context, us
 			pb.MsgData.Options = make(map[string]bool, 10)
 		}
 		datautil.SetSwitchFromOptions(pb.MsgData.Options, constant.IsOfflinePush, false)
-		return true, nil
 	}
 	singleOpt, err := m.ConversationLocalCache.GetSingleConversationRecvMsgOpt(ctx, userID, conversationID)
 	if errs.ErrRecordNotFound.Is(err) {

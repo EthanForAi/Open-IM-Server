@@ -156,28 +156,44 @@ func TestKnownIssue_AnybodyCanAppendToAStream(t *testing.T) {
 	require.Equal(t, []string{"forged"}, resp.Packets)
 }
 
-// KNOWN ISSUE, current behavior. The existing record is looked up but nothing happens when there is one. The peer can
-// send a stream with the same client ID, which makes him the owner and reopens a finished stream. It should be refused.
-func TestKnownIssue_StreamWithSameClientMsgIDIsTakenOver(t *testing.T) {
-	h := newStreamMT(t, mtSingle)
-	_, err := h.s.AppendStreamMsg(h.ctx("alice"), appendReq(mtSingle, 0, true, "a"))
-	require.NoError(t, err)
-	_, err = h.s.SendMsg(h.ctx("bob"), streamReq(singleReq("bob", "alice")))
-	require.NoError(t, err)
-	rec := h.stream.msgs[mtKey(mtSingle, "client-1")]
-	require.Equal(t, "bob", rec.SendUserID)
-	require.False(t, rec.End)
+// The peer must not become the owner of a stream by sending one with the same client ID.
+func TestSendMsg_StreamOfSomebodyElseIsNotTakenOver(t *testing.T) {
+	for id, req := range map[string]*pbmsg.SendMsgReq{mtSingle: singleReq("bob", "alice"), mtGroup: groupReq("bob")} {
+		t.Run(id, func(t *testing.T) {
+			h := newStreamMT(t, id)
+			_, err := h.s.SendMsg(h.ctx("bob"), streamReq(req))
+			require.True(t, errs.ErrNoPermission.Is(err), "%v", err)
+			require.Equal(t, "alice", h.stream.msgs[mtKey(id, "client-1")].SendUserID)
+			require.Len(t, h.store.queuedMsgs(), 1, "only the message of alice")
+		})
+	}
 }
 
-// KNOWN ISSUE, current behavior. The record is created before the send checks, so a refused message leaves one behind
-// until it expires. The checks should come first.
-func TestKnownIssue_RefusedStreamLeavesARecord(t *testing.T) {
+// The sender may retry a message whose response got lost, but a finished stream stays finished.
+func TestSendMsg_StreamRetryBySender(t *testing.T) {
+	h := newStreamMT(t, mtSingle)
+	_, err := h.s.AppendStreamMsg(h.ctx("alice"), appendReq(mtSingle, 0, false, "a"))
+	require.NoError(t, err)
+	_, err = h.s.SendMsg(h.ctx("alice"), streamReq(singleReq("alice", "bob")))
+	require.NoError(t, err)
+	require.Equal(t, map[int64]string{0: "a"}, h.stream.msgs[mtKey(mtSingle, "client-1")].Packets)
+
+	_, err = h.s.AppendStreamMsg(h.ctx("alice"), appendReq(mtSingle, 1, true, "b"))
+	require.NoError(t, err)
+	_, err = h.s.SendMsg(h.ctx("alice"), streamReq(singleReq("alice", "bob")))
+	require.True(t, errs.ErrNoPermission.Is(err), "%v", err)
+	require.True(t, h.stream.msgs[mtKey(mtSingle, "client-1")].End)
+}
+
+func TestSendMsg_RefusedStreamLeavesNoRecord(t *testing.T) {
 	h := newMT(t)
 	h.world.blacks["bob"] = "alice"
 	_, err := h.s.SendMsg(h.ctx("alice"), streamReq(singleReq("alice", "bob")))
 	require.True(t, servererrs.ErrBlockedByPeer.Is(err), "%v", err)
+	_, err = h.s.SendMsg(h.ctx("carol"), streamReq(groupReq("carol")))
+	require.True(t, servererrs.ErrNotInGroupYet.Is(err) || errs.ErrNoPermission.Is(err), "%v", err)
 	require.Empty(t, h.store.queuedMsgs())
-	require.Len(t, h.stream.msgs, 1)
+	require.Empty(t, h.stream.msgs)
 }
 
 func TestGetStreamMsg_FromCache(t *testing.T) {
