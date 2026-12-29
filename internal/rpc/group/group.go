@@ -1690,7 +1690,7 @@ func (g *groupServer) SetGroupMemberInfo(ctx context.Context, req *pbgroup.SetGr
 						}
 					}
 				}
-				for _, member := range req.Members {
+				for _, member := range members {
 					if member.UserID == opUserID {
 						reqSelf = member
 						break

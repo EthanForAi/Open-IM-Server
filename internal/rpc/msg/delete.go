@@ -70,6 +70,9 @@ func (m *msgServer) DeleteMsgs(ctx context.Context, req *msg.DeleteMsgsReq) (*ms
 	}
 	isSyncSelf, isSyncOther := m.validateDeleteSyncOpt(req.DeleteSyncOpt)
 	if isSyncOther {
+		if err := m.checkDeleteForEveryone(ctx, req.UserID, req.ConversationID, req.Seqs); err != nil {
+			return nil, err
+		}
 		if err := m.MsgDatabase.DeleteMsgsPhysicalBySeqs(ctx, req.ConversationID, req.Seqs); err != nil {
 			return nil, err
 		}
@@ -119,8 +122,14 @@ func (m *msgServer) clearConversation(ctx context.Context, conversationIDs []str
 	if err != nil {
 		return err
 	}
+	isSyncSelf, isSyncOther := m.validateDeleteSyncOpt(deleteSyncOpt)
 	var existConversationIDs []string
 	for _, conversation := range conversations {
+		if isSyncOther {
+			if err := m.checkDeleteForEveryone(ctx, userID, conversation.ConversationID, nil); err != nil {
+				return err
+			}
+		}
 		existConversationIDs = append(existConversationIDs, conversation.ConversationID)
 	}
 	log.ZDebug(ctx, "ClearConversationsMsg", "existConversationIDs", existConversationIDs)
@@ -128,7 +137,6 @@ func (m *msgServer) clearConversation(ctx context.Context, conversationIDs []str
 	if err != nil {
 		return err
 	}
-	isSyncSelf, isSyncOther := m.validateDeleteSyncOpt(deleteSyncOpt)
 	if !isSyncOther {
 		setSeqs := m.getMinSeqs(maxSeqs)
 		if err := m.MsgDatabase.SetUserConversationsMinSeqs(ctx, userID, setSeqs); err != nil {

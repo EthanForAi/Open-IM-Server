@@ -36,6 +36,10 @@ func (m *msgServer) PullMessageBySeqs(ctx context.Context, req *sdkws.PullMessag
 	resp.Msgs = make(map[string]*sdkws.PullMsgs)
 	resp.NotificationMsgs = make(map[string]*sdkws.PullMsgs)
 	for _, seq := range req.SeqRanges {
+		if err := m.checkConversationAccess(ctx, req.UserID, seq.ConversationID); err != nil {
+			log.ZWarn(ctx, "checkConversationAccess error", err, "conversationID", seq.ConversationID, "seq", seq)
+			continue
+		}
 		if !msgprocessor.IsNotification(seq.ConversationID) {
 			conversation, err := m.ConversationLocalCache.GetConversation(ctx, req.UserID, seq.ConversationID)
 			if err != nil {
@@ -90,6 +94,14 @@ func (m *msgServer) PullMessageBySeqs(ctx context.Context, req *sdkws.PullMessag
 }
 
 func (m *msgServer) GetSeqMessage(ctx context.Context, req *msg.GetSeqMessageReq) (*msg.GetSeqMessageResp, error) {
+	if err := authverify.CheckAccess(ctx, req.UserID); err != nil {
+		return nil, err
+	}
+	for _, conv := range req.Conversations {
+		if err := m.checkConversationAccess(ctx, req.UserID, conv.ConversationID); err != nil {
+			return nil, err
+		}
+	}
 	resp := &msg.GetSeqMessageResp{
 		Msgs:             make(map[string]*sdkws.PullMsgs),
 		NotificationMsgs: make(map[string]*sdkws.PullMsgs),
@@ -253,7 +265,19 @@ func (m *msgServer) GetServerTime(ctx context.Context, _ *msg.GetServerTimeReq) 
 }
 
 func (m *msgServer) GetLastMessage(ctx context.Context, req *msg.GetLastMessageReq) (*msg.GetLastMessageResp, error) {
-	msgs, err := m.MsgDatabase.GetLastMessage(ctx, req.ConversationIDs, req.UserID)
+	if err := authverify.CheckAccess(ctx, req.UserID); err != nil {
+		return nil, err
+	}
+	// Clients ask for all their conversations at once, so one without access must not fail the others.
+	conversationIDs := make([]string, 0, len(req.ConversationIDs))
+	for _, conversationID := range req.ConversationIDs {
+		if err := m.checkConversationAccess(ctx, req.UserID, conversationID); err != nil {
+			log.ZWarn(ctx, "checkConversationAccess error", err, "conversationID", conversationID)
+			continue
+		}
+		conversationIDs = append(conversationIDs, conversationID)
+	}
+	msgs, err := m.MsgDatabase.GetLastMessage(ctx, conversationIDs, req.UserID)
 	if err != nil {
 		return nil, err
 	}
