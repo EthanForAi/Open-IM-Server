@@ -237,7 +237,10 @@ func compareAndOp[T any](c *gin.Context, old any, req *apistruct.SetConfigReq, c
 	if err != nil {
 		return nil, errs.ErrArgs.WithDetail(err.Error()).Wrap()
 	}
-	eq := reflect.DeepEqual(old, conf)
+	if conf == nil {
+		return nil, errs.ErrArgs.WrapMsg("config is null")
+	}
+	eq := reflect.DeepEqual(old, *conf)
 	if eq {
 		return nil, nil
 	}
@@ -255,7 +258,10 @@ func compareAndSave[T any](c *gin.Context, old any, req *apistruct.SetConfigReq,
 	if err != nil {
 		return errs.ErrArgs.WithDetail(err.Error()).Wrap()
 	}
-	eq := reflect.DeepEqual(old, conf)
+	if conf == nil {
+		return errs.ErrArgs.WrapMsg("config is null")
+	}
+	eq := reflect.DeepEqual(old, *conf)
 	if eq {
 		return nil
 	}
