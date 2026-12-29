@@ -23,12 +23,16 @@ import (
 
 	"github.com/openimsdk/protocol/msg"
 	"github.com/openimsdk/protocol/sdkws"
+	"github.com/openimsdk/tools/errs"
 	"github.com/openimsdk/tools/utils/datautil"
 )
 
 func (m *msgServer) GetActiveUser(ctx context.Context, req *msg.GetActiveUserReq) (*msg.GetActiveUserResp, error) {
 	if err := authverify.CheckAdmin(ctx); err != nil {
 		return nil, err
+	}
+	if req.Pagination == nil {
+		return nil, errs.ErrArgs.WrapMsg("pagination is empty")
 	}
 	msgCount, userCount, users, dateCount, err := m.MsgDatabase.RangeUserSendCount(ctx, time.UnixMilli(req.Start), time.UnixMilli(req.End), req.Group, req.Ase, req.Pagination.PageNumber, req.Pagination.ShowNumber)
 	if err != nil {
@@ -68,6 +72,9 @@ func (m *msgServer) GetActiveGroup(ctx context.Context, req *msg.GetActiveGroupR
 	if err := authverify.CheckAdmin(ctx); err != nil {
 		return nil, err
 	}
+	if req.Pagination == nil {
+		return nil, errs.ErrArgs.WrapMsg("pagination is empty")
+	}
 	msgCount, groupCount, groups, dateCount, err := m.MsgDatabase.RangeGroupSendCount(ctx, time.UnixMilli(req.Start), time.UnixMilli(req.End), req.Ase, req.Pagination.PageNumber, req.Pagination.ShowNumber)
 	if err != nil {
 		return nil, err
@@ -79,10 +86,8 @@ func (m *msgServer) GetActiveGroup(ctx context.Context, req *msg.GetActiveGroupR
 		if err != nil {
 			return nil, err
 		}
-		groupMap := make(map[string]*sdkws.GroupInfo, len(groups))
-		for i, group := range groups {
-			groupMap[group.GroupID] = resp[i]
-		}
+		// groups which no longer exist are missing in resp
+		groupMap := datautil.SliceToMap(resp, (*sdkws.GroupInfo).GetGroupID)
 		pbgroups = make([]*msg.ActiveGroup, 0, len(groups))
 		for _, group := range groups {
 			pbgroup := groupMap[group.GroupID]

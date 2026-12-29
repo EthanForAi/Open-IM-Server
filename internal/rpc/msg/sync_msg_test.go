@@ -301,25 +301,27 @@ func TestSearchMessage_EmptyAndRefused(t *testing.T) {
 	require.True(t, errs.ErrNoPermission.Is(err), "%v", err)
 
 	h.store.search = []*model.MsgInfoModel{{Msg: mtSingleMsg("alice", "bob", "x")}, {Msg: mtGroupMsg("olga", "x")}}
-	for _, op := range []string{"GetGroupInfoCache", "GetDesignateUsers", "SearchMessage"} {
+	for _, op := range []string{"GetGroupsInfo", "GetDesignateUsers", "SearchMessage"} {
 		want := h.failWith(op)
 		_, err = h.s.SearchMessage(h.ctx("imAdmin"), &pbmsg.SearchMessageReq{})
 		require.ErrorIs(t, err, want)
 	}
 }
 
-// KNOWN ISSUE, current behavior. A message of a group which no longer exists makes the whole search fail with a nil
-// dereference. The group fields should stay empty, like the name of a deleted user does.
-func TestKnownIssue_SearchPanicsWhenGroupIsMissing(t *testing.T) {
+// The group fields stay empty, like the name of a deleted user does.
+func TestSearchMessage_GroupNoLongerExists(t *testing.T) {
 	h := newMT(t)
-	h.store.search = []*model.MsgInfoModel{{Msg: mtGroupMsg("olga", "x")}}
+	h.store.search = []*model.MsgInfoModel{{Msg: mtGroupMsg("olga", "x")}, {Msg: mtSingleMsg("alice", "bob", "y")}}
 	delete(h.world.groups, "g1")
-	require.Panics(t, func() { _, _ = h.s.SearchMessage(h.ctx("imAdmin"), &pbmsg.SearchMessageReq{}) })
+	resp, err := h.s.SearchMessage(h.ctx("imAdmin"), &pbmsg.SearchMessageReq{})
+	require.NoError(t, err)
+	require.Len(t, resp.ChatLogs, 2)
+	require.Equal(t, "x", resp.ChatLogs[0].ChatLog.Content)
+	require.Equal(t, "g1", resp.ChatLogs[0].ChatLog.GroupID)
+	require.Empty(t, resp.ChatLogs[0].ChatLog.GroupName)
 }
 
-// KNOWN ISSUE, current behavior. The avatar of the group is written over the avatar of the sender, and the field made
-// for it, groupFaceURL, stays empty.
-func TestKnownIssue_SearchReplacesSenderAvatarWithGroupAvatar(t *testing.T) {
+func TestSearchMessage_SenderAndGroupAvatar(t *testing.T) {
 	h := newMT(t)
 	h.world.groups["g1"].FaceURL = "g1.png"
 	m := mtGroupMsg("olga", "x")
@@ -327,17 +329,14 @@ func TestKnownIssue_SearchReplacesSenderAvatarWithGroupAvatar(t *testing.T) {
 	h.store.search = []*model.MsgInfoModel{{Msg: m}}
 	resp, err := h.s.SearchMessage(h.ctx("imAdmin"), &pbmsg.SearchMessageReq{})
 	require.NoError(t, err)
-	require.Equal(t, "g1.png", resp.ChatLogs[0].ChatLog.SenderFaceURL)
-	require.Empty(t, resp.ChatLogs[0].ChatLog.GroupFaceURL)
+	require.Equal(t, "olga.png", resp.ChatLogs[0].ChatLog.SenderFaceURL)
+	require.Equal(t, "g1.png", resp.ChatLogs[0].ChatLog.GroupFaceURL)
 }
 
-// KNOWN ISSUE, current behavior. The group is read from the cache for messages, which has no owner, so groupOwner of a
-// search result is always empty.
-func TestKnownIssue_SearchNeverReturnsGroupOwner(t *testing.T) {
+func TestSearchMessage_GroupOwner(t *testing.T) {
 	h := newMT(t)
 	h.store.search = []*model.MsgInfoModel{{Msg: mtGroupMsg("bob", "x")}}
 	resp, err := h.s.SearchMessage(h.ctx("imAdmin"), &pbmsg.SearchMessageReq{})
 	require.NoError(t, err)
-	require.Equal(t, "olga", h.world.groups["g1"].OwnerUserID)
-	require.Empty(t, resp.ChatLogs[0].ChatLog.GroupOwner)
+	require.Equal(t, "olga", resp.ChatLogs[0].ChatLog.GroupOwner)
 }

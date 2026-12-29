@@ -205,17 +205,12 @@ func (m *msgServer) SearchMessage(ctx context.Context, req *msg.SearchMessageReq
 
 	// Retrieve group information including member counts
 	if len(groupIDs) != 0 {
-		groupInfos, err := m.GroupLocalCache.GetGroupInfos(ctx, groupIDs)
+		groupInfos, err := m.groupClient.GetGroupsInfo(ctx, datautil.Distinct(groupIDs)) // the cached info has no owner
 		if err != nil {
 			return nil, err
 		}
 		for _, groupInfo := range groupInfos {
 			groupMap[groupInfo.GroupID] = groupInfo
-			// Get actual member count
-			memberIDs, err := m.GroupLocalCache.GetGroupMemberIDs(ctx, groupInfo.GroupID)
-			if err == nil {
-				groupInfo.MemberCount = uint32(len(memberIDs)) // Update the member count with actual number
-			}
 		}
 	}
 
@@ -233,7 +228,10 @@ func (m *msgServer) SearchMessage(ctx context.Context, req *msg.SearchMessageReq
 			pbchatLog.RecvNickname = recvMap[chatLog.MsgData.RecvID]
 		case constant.ReadGroupChatType:
 			groupInfo := groupMap[chatLog.MsgData.GroupID]
-			pbchatLog.SenderFaceURL = groupInfo.FaceURL
+			if groupInfo == nil {
+				break // the group no longer exists
+			}
+			pbchatLog.GroupFaceURL = groupInfo.FaceURL
 			pbchatLog.GroupMemberCount = groupInfo.MemberCount // Reflects actual member count
 			pbchatLog.RecvID = groupInfo.GroupID
 			pbchatLog.GroupName = groupInfo.GroupName
