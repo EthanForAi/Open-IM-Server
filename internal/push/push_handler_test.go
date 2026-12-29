@@ -254,12 +254,23 @@ func TestPush_BrokenDataDoesNotPanic(t *testing.T) {
 	require.Empty(t, f.online.pushed)
 }
 
-// KNOWN ISSUE, current behavior. When the online state cannot be read, the message is neither pushed online nor
-// offline. The client only gets it on its next sync.
-func TestKnownIssue_NoPushWhenOnlineStateIsUnavailable(t *testing.T) {
-	f := newPushFixture("bob")
+// Without the online state the gateways are asked to push to everybody, and whoever they do not reach gets an offline push.
+func TestPush_OnlineStateUnavailable(t *testing.T) {
+	f := newPushFixture()
 	f.cache.err = errors.New("user rpc down")
 	f.handle(t, singleMsg(nil))
-	require.Empty(t, f.online.pushed)
+	require.ElementsMatch(t, []string{"alice", "bob"}, f.online.pushed)
 	require.Empty(t, f.offline.userIDs)
+
+	f = newPushFixture()
+	f.cache.err = errors.New("user rpc down")
+	f.online.unreachable["bob"] = true
+	f.handle(t, singleMsg(nil))
+	require.Equal(t, []string{"bob"}, f.offline.userIDs)
+
+	f = newPushFixture()
+	f.cache.err = errors.New("user rpc down")
+	f.online.unreachable["carol"] = true
+	f.handle(t, groupMsg(nil))
+	require.Equal(t, []string{"carol"}, f.db.userIDs)
 }
