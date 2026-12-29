@@ -91,7 +91,8 @@ func TestNotification_SessionTypes(t *testing.T) {
 		constant.UserInfoUpdatedNotification, constant.UserStatusChangeNotification, constant.FriendApplicationNotification, constant.FriendApplicationApprovedNotification,
 		constant.FriendApplicationRejectedNotification, constant.FriendAddedNotification, constant.FriendDeletedNotification, constant.FriendRemarkSetNotification,
 		constant.BlackAddedNotification, constant.BlackDeletedNotification, constant.FriendInfoUpdatedNotification, constant.FriendsInfoUpdateNotification,
-		constant.ConversationChangeNotification, constant.ConversationUnreadNotification, constant.ConversationPrivateChatNotification, constant.DeleteMsgsNotification}
+		constant.ConversationChangeNotification, constant.ConversationUnreadNotification, constant.ConversationPrivateChatNotification, constant.DeleteMsgsNotification,
+		constant.UserCommandAddNotification, constant.UserCommandUpdateNotification, constant.UserCommandDeleteNotification, constant.ConversationDeleteNotification}
 	r := newNoteRecorder(&config.Notification{})
 	require.Len(t, r.sessionTypeConf, len(groupTypes)+len(userTypes))
 	for _, contentType := range groupTypes {
@@ -112,9 +113,8 @@ func TestNotification_SessionTypes(t *testing.T) {
 	r.done()
 }
 
-// KNOWN ISSUE, current behavior. These types are sent with Notification, but have no session type in the table. They
-// go out with session type 0, which SendMsg refuses, so other devices are never told. They should be single chats.
-func TestKnownIssue_SessionTypeIsMissing(t *testing.T) {
+// SendMsg refuses session type 0, so other devices would never be told.
+func TestNotification_SyncOfOwnDevicesIsASingleChat(t *testing.T) {
 	r := newNoteRecorder(&config.Notification{})
 	types := []int32{constant.UserCommandAddNotification, constant.UserCommandUpdateNotification, constant.UserCommandDeleteNotification, constant.ConversationDeleteNotification}
 	for _, contentType := range types {
@@ -123,7 +123,7 @@ func TestKnownIssue_SessionTypeIsMissing(t *testing.T) {
 	sent := r.done()
 	require.Len(t, sent, len(types))
 	for _, m := range sent {
-		require.Zero(t, m.SessionType, m.ContentType)
+		require.Equal(t, int32(constant.SingleChatType), m.SessionType, m.ContentType)
 	}
 }
 
