@@ -42,6 +42,14 @@ func (x *streamMsg) CreateStreamMsg(ctx context.Context, conversationID string, 
 
 func (x *streamMsg) AppendStreamMsg(ctx context.Context, conversationID string, clientMsgID string, startIndex int, packets []string, end bool, retPacket bool) (*cache.StreamMsg, error) {
 	key := x.getMsgKey(conversationID, clientMsgID)
+	// Writing to an expired or unknown message would leave one without a sender behind.
+	exists, err := x.rdb.HExists(ctx, key, "sendUserID").Result()
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, errs.ErrRecordNotFound.WrapMsg("stream message not found")
+	}
 	var mapCmd *redis.MapStringStringCmd
 	var sliceCmd *redis.SliceCmd
 	pipeline := x.rdb.Pipeline()
@@ -60,7 +68,6 @@ func (x *streamMsg) AppendStreamMsg(ctx context.Context, conversationID string, 
 		return nil, err
 	}
 	var data map[string]string
-	var err error
 	if retPacket {
 		data, err = mapCmd.Result()
 	} else {
