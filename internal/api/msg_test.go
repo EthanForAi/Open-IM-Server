@@ -130,16 +130,15 @@ func TestSendMessage_ContentTypes(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. Missing or wrongly typed content fields are the caller's mistake, but the
-// validation error has no code and is reported as 500 ServerInternalError. It should be 1001 ArgsError.
-func TestKnownIssue_InvalidMessageContentIsReportedAsServerError(t *testing.T) {
-	r, _ := newAPIRouter(t, apiTestConfig())
+func TestSendMessage_InvalidContentIsAnArgumentError(t *testing.T) {
+	r, reg := newAPIRouter(t, apiTestConfig())
 	for name, change := range map[string]apiJSON{
 		"required field missing": {"contentType": constant.Custom, "content": apiJSON{"description": "x"}},
 		"wrong type":             {"contentType": constant.Voice, "content": apiJSON{"sourceUrl": "u", "duration": "long"}},
 	} {
-		assert.Equal(t, 500, postAPI(t, r, "admin", "/msg/send_msg", apiTextMsg(change)).ErrCode, name)
+		assert.Equal(t, 1001, postAPI(t, r, "admin", "/msg/send_msg", apiTextMsg(change)).ErrCode, name)
 	}
+	assert.Empty(t, reg.calls)
 }
 
 func TestSendMessage_AtListLimit(t *testing.T) {
@@ -250,17 +249,20 @@ func TestSendMessage_RPCFailure(t *testing.T) {
 	assert.Equal(t, []string{"SendMsg"}, reg.methods(), "not marked as sent")
 }
 
-// KNOWN ISSUE, current behavior. The message is already accepted when the status record is written. If only that
-// record fails, the caller gets an error without the message IDs, retries, and the receiver sees the message
-// twice (every call makes a new clientMsgID). The error should be logged and the IDs returned.
-func TestKnownIssue_SentMessageIsReportedAsFailedWhenTheStatusRecordFails(t *testing.T) {
+// With an error answer the caller would send the message again.
+func TestSendMessage_SucceedsWhenOnlyTheStatusRecordFails(t *testing.T) {
 	r, reg := newAPIRouter(t, apiTestConfig())
 	reg.on("SetSendMsgStatus", func(_, _ proto.Message) error { return errAPIDownstream })
 	reg.on("SendMsg", answerSend)
+	reg.on("SendSimpleMsg", func(_, resp proto.Message) error { resp.(*msg.SendSimpleMsgResp).ServerMsgID = "s1"; return nil })
 	got := postAPI(t, r, "admin", "/msg/send_msg", apiTextMsg(nil))
-	assert.Equal(t, 500, got.ErrCode)
-	assert.Empty(t, got.Data)
-	sentMsg(t, reg)
+	assert.Zero(t, got.ErrCode)
+	assert.Contains(t, string(got.Data), `"serverMsgID":"s1"`)
+
+	got = postAPI(t, r, "bot", simplePath(apiJSON{"sendID": "bob", "recvID": "bot"}), apiJSON{"content": "x"})
+	assert.Zero(t, got.ErrCode)
+	assert.Contains(t, string(got.Data), `"serverMsgID":"s1"`)
+	assert.Equal(t, []string{"SendMsg", "SetSendMsgStatus", "SendSimpleMsg", "SetSendMsgStatus"}, reg.methods())
 }
 
 func TestBusinessNotification_Targets(t *testing.T) {
@@ -405,13 +407,11 @@ func TestSendSimpleMessage_AnswersTheConversationOfTheKey(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. MarkdownTextElem has no json tag, so this endpoint stores {"Content": ...} while
-// every other sender of a markdown message stores {"content": ...}. The Go SDK ignores the case, but callbacks and
-// clients that parse the JSON themselves find no text. The key must be "content".
-func TestKnownIssue_SimpleMessageContentKeyIsCapitalized(t *testing.T) {
+// Callbacks and clients that parse the JSON themselves look for "content", as in every other markdown message.
+func TestSendSimpleMessage_ContentKeyIsLowerCase(t *testing.T) {
 	r, reg := newAPIRouter(t, apiTestConfig())
 	postAPI(t, r, "bot", simplePath(apiJSON{"sendID": "bob", "recvID": "bot"}), apiJSON{"content": "hi"})
-	assert.JSONEq(t, `{"Content":"hi"}`, string(reg.calls[0].req.(*msg.SendSimpleMsgReq).MsgData.Content))
+	assert.JSONEq(t, `{"content":"hi"}`, string(reg.calls[0].req.(*msg.SendSimpleMsgReq).MsgData.Content))
 }
 
 func TestSendSimpleMessage_Rejections(t *testing.T) {
@@ -433,8 +433,6 @@ func TestSendSimpleMessage_Rejections(t *testing.T) {
 	}
 	assert.Empty(t, reg.calls)
 
-	reg.on("SetSendMsgStatus", func(_, _ proto.Message) error { return errAPIDownstream })
-	assert.Equal(t, 500, postAPI(t, r, "bot", ok, apiJSON{"content": "x"}).ErrCode)
 	reg.on("SendSimpleMsg", func(_, _ proto.Message) error { return servererrs.ErrNoPermission.Wrap() })
 	assert.Equal(t, 1002, postAPI(t, r, "bot", ok, apiJSON{"content": "x"}).ErrCode)
 }
