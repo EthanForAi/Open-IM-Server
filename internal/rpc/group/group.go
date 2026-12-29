@@ -291,8 +291,7 @@ func (g *groupServer) CreateGroup(ctx context.Context, req *pbgroup.CreateGroupR
 	}
 	resp := &pbgroup.CreateGroupResp{GroupInfo: &sdkws.GroupInfo{}}
 
-	resp.GroupInfo = convert.Db2PbGroupInfo(group, req.OwnerUserID, uint32(len(userIDs)))
-	resp.GroupInfo.MemberCount = uint32(len(userIDs))
+	resp.GroupInfo = convert.Db2PbGroupInfo(group, req.OwnerUserID, uint32(len(groupMembers)))
 	tips := &sdkws.GroupCreatedTips{
 		Group:          resp.GroupInfo,
 		OperationTime:  group.CreateTime.UnixMilli(),
@@ -303,7 +302,6 @@ func (g *groupServer) CreateGroup(ctx context.Context, req *pbgroup.CreateGroupR
 		tips.MemberList = append(tips.MemberList, g.groupMemberDB2PB(member, userMap[member.UserID].AppMangerLevel))
 		if member.UserID == opUserID {
 			tips.OpUser = g.groupMemberDB2PB(member, userMap[member.UserID].AppMangerLevel)
-			break
 		}
 	}
 	g.notification.GroupCreatedNotification(ctx, tips, req.SendMessage)
@@ -542,7 +540,7 @@ func (g *groupServer) GetGroupMemberList(ctx context.Context, req *pbgroup.GetGr
 		err     error
 	)
 	if req.Keyword == "" {
-		total, members, err = g.db.PageGetGroupMember(ctx, req.GroupID, req.Pagination)
+		total, members, err = g.pageGroupMember(ctx, req)
 	} else {
 		total, members, err = g.db.SearchGroupMember(ctx, req.GroupID, req.Keyword, req.Pagination)
 	}
@@ -556,6 +554,39 @@ func (g *groupServer) GetGroupMemberList(ctx context.Context, req *pbgroup.GetGr
 		Total:   uint32(total),
 		Members: datautil.Batch(convert.Db2PbGroupMember, members),
 	}, nil
+}
+
+// groupMemberFilterRoles are the roles selected by the member filters of the client SDK, any other value selects all members.
+var groupMemberFilterRoles = map[int32][]int32{
+	1: {constant.GroupOwner},
+	2: {constant.GroupAdmin},
+	3: {constant.GroupOrdinaryUsers},
+	4: {constant.GroupAdmin, constant.GroupOrdinaryUsers},
+	5: {constant.GroupOwner, constant.GroupAdmin},
+}
+
+func (g *groupServer) pageGroupMember(ctx context.Context, req *pbgroup.GetGroupMemberListReq) (int64, []*model.GroupMember, error) {
+	roles, ok := groupMemberFilterRoles[req.Filter]
+	if !ok {
+		return g.db.PageGetGroupMember(ctx, req.GroupID, req.Pagination)
+	}
+	var userIDs []string
+	for _, role := range roles {
+		ids, err := g.db.GetGroupRoleLevelMemberIDs(ctx, req.GroupID, role)
+		if err != nil {
+			return 0, nil, err
+		}
+		userIDs = append(userIDs, ids...)
+	}
+	pageIDs := datautil.SlicePaginate(userIDs, req.Pagination)
+	if len(pageIDs) == 0 {
+		return int64(len(userIDs)), nil, nil
+	}
+	members, err := g.db.FindGroupMembers(ctx, req.GroupID, pageIDs)
+	if err != nil {
+		return 0, nil, err
+	}
+	return int64(len(userIDs)), datautil.Order(pageIDs, members, func(e *model.GroupMember) string { return e.UserID }), nil
 }
 
 func (g *groupServer) KickGroupMember(ctx context.Context, req *pbgroup.KickGroupMemberReq) (*pbgroup.KickGroupMemberResp, error) {
@@ -977,6 +1008,7 @@ func (g *groupServer) JoinGroup(ctx context.Context, req *pbgroup.JoinGroupReq) 
 			RoleLevel:      constant.GroupOrdinaryUsers,
 			OperatorUserID: mcontext.GetOpUserID(ctx),
 			InviterUserID:  req.InviterUserID,
+			JoinSource:     req.JoinSource,
 			JoinTime:       time.Now(),
 			MuteEndTime:    time.UnixMilli(0),
 		}
@@ -1259,12 +1291,12 @@ func (g *groupServer) SetGroupInfoEx(ctx context.Context, req *pbgroup.SetGroupI
 	}
 
 	updatedData, normalFlag, groupNameFlag, notificationFlag, err := UpdateGroupInfoExMap(ctx, req)
-	if len(updatedData) == 0 {
-		return &pbgroup.SetGroupInfoExResp{}, nil
-	}
-
 	if err != nil {
 		return nil, err
+	}
+
+	if len(updatedData) == 0 {
+		return &pbgroup.SetGroupInfoExResp{}, nil
 	}
 
 	if err := g.db.UpdateGroup(ctx, group.GroupID, updatedData); err != nil {
@@ -1417,6 +1449,10 @@ func (g *groupServer) GetGroups(ctx context.Context, req *pbgroup.GetGroupsReq) 
 
 	ownerMembers, err := g.db.FindGroupsOwner(ctx, groupIDs)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := g.PopulateGroupMember(ctx, ownerMembers...); err != nil {
 		return nil, err
 	}
 

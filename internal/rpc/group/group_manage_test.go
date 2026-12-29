@@ -507,16 +507,11 @@ func TestSetGroupInfo_MemberListFailsAfterUpdate(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. A blank group name is detected, but the error is dropped because the returned map is
-// empty. The caller is told that everything worked although none of his changes were stored. It should answer ErrArgs.
-func TestKnownIssue_SetGroupInfoExBlankNameReportsSuccess(t *testing.T) {
+func TestSetGroupInfoEx_RejectsBlankName(t *testing.T) {
 	for name, text := range map[string]string{"empty": "", "spaces": "  "} {
 		t.Run(name, func(t *testing.T) {
-			_, _, _, _, err := UpdateGroupInfoExMap(context.Background(), &pbgroup.SetGroupInfoExReq{GroupName: wrapperspb.String(text)})
-			requireEnvCode(t, codeArgs, err)
-
 			e := newGroupEnv(t)
-			require.NoError(t, envInfoChange{name: &text, introduction: envPtr("i")}.apply(e, "owner", "ex"))
+			requireEnvCode(t, codeArgs, envInfoChange{name: &text, introduction: envPtr("i")}.apply(e, "owner", "ex"))
 			require.Empty(t, e.db.group(envGroup).Introduction)
 			e.requireUntouched()
 		})

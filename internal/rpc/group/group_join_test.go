@@ -142,31 +142,35 @@ func TestGenGroupID_SkipsUsedIDs(t *testing.T) {
 	require.Equal(t, 3, e.db.calls["TakeGroup"])
 }
 
-// KNOWN ISSUE, current behavior. An app administrator who creates a group for others is counted as a member although
-// he does not join, so the count is one too high in the response, in the notification and in the webhook.
-func TestKnownIssue_CreateGroupByAppAdminCountsTheAdmin(t *testing.T) {
+// An app administrator who creates a group for others does not join, so he is not counted and not in the webhook.
+func TestCreateGroup_ByAppAdminDoesNotCountTheAdmin(t *testing.T) {
 	e := newGroupEnv(t)
+	hooks := e.useWebhooks(nil)
+	e.cfg.WebhooksConfig.AfterCreateGroup = envAfter
 	resp, err := e.s.CreateGroup(asUser(envAdmin), envCreateReq())
 	require.NoError(t, err)
 	require.Len(t, e.db.userIDs("new"), 3)
-	require.EqualValues(t, 4, resp.GroupInfo.MemberCount) // should be 3
+	require.EqualValues(t, 3, resp.GroupInfo.MemberCount)
 	var tips sdkws.GroupCreatedTips
 	e.notice(constant.GroupCreatedNotification, &tips)
-	require.EqualValues(t, 4, tips.Group.MemberCount)
+	require.EqualValues(t, 3, tips.Group.MemberCount)
 	require.Len(t, tips.MemberList, 3)
+	require.Equal(t, envAdmin, tips.OpUser.UserID)
+	req := hooks.received(t, callbackstruct.CallbackAfterCreateGroupCommand)[0]
+	require.EqualValues(t, 3, req["memberCount"])
+	require.Len(t, req["initMemberList"], 3)
 }
 
-// KNOWN ISSUE, current behavior. The member list of the "group created" notification stops at the operator. The owner
-// is always first, so when he creates the group himself the list only has him. It should have all members.
-func TestKnownIssue_GroupCreatedTipsOnlyListTheOwner(t *testing.T) {
+func TestCreateGroup_NotificationListsAllMembers(t *testing.T) {
 	e := newGroupEnv(t)
 	_, err := e.s.CreateGroup(asUser("stranger1"), envCreateReq())
 	require.NoError(t, err)
 	var tips sdkws.GroupCreatedTips
 	e.notice(constant.GroupCreatedNotification, &tips)
 	require.EqualValues(t, 3, tips.Group.MemberCount)
-	require.Len(t, tips.MemberList, 1)
-	require.Equal(t, "stranger1", tips.MemberList[0].UserID)
+	require.Equal(t, "stranger1", tips.OpUser.UserID)
+	require.Equal(t, []string{"stranger1", "stranger2", "member1"}, envMemberIDs(tips.MemberList))
+	require.Equal(t, "nick-member1", tips.MemberList[2].Nickname)
 }
 
 // The SDK puts the conversation id, which contains the group id, into SQL statements.
@@ -574,14 +578,12 @@ func TestKnownIssue_JoinGroupInTheNameOfSomebodyElse(t *testing.T) {
 	})
 }
 
-// KNOWN ISSUE, current behavior. The join source is lost when a user joins without verification, it should be stored
-// as it is for a user who applies first.
-func TestKnownIssue_DirectJoinLosesJoinSource(t *testing.T) {
+func TestJoinGroup_DirectlyKeepsTheJoinSource(t *testing.T) {
 	e := newGroupEnv(t)
 	e.db.group(envGroup).NeedVerification = constant.Directly
 	_, err := e.s.JoinGroup(asUser("stranger1"), envJoinReq())
 	require.NoError(t, err)
-	require.Zero(t, e.db.member(envGroup, "stranger1").JoinSource) // should be JoinByQRCode
+	require.EqualValues(t, constant.JoinByQRCode, e.db.member(envGroup, "stranger1").JoinSource)
 }
 
 // envConversationFailures are the steps which prepare the conversation of a new member.
@@ -794,9 +796,8 @@ func TestGroupApplicationResponse_DismissedGroup(t *testing.T) {
 	require.EqualValues(t, constant.GroupResponseRefuse, e.db.request(envGroup, "stranger1").HandleResult)
 }
 
-// KNOWN ISSUE, current behavior. The same tips are queued for every receiver and ReceiverAs is overwritten in between,
-// so the owner and the admins are told they are the applicant (0) when the queue is behind. They should get 1.
-func TestKnownIssue_ApplicationAnswerTellsAdminsTheyAreTheApplicant(t *testing.T) {
+// The queue is held until all receivers were queued, each of them still gets his own role.
+func TestGroupApplicationResponse_ReceiversAreToldTheirRole(t *testing.T) {
 	for result, contentType := range map[int32]int32{
 		constant.GroupResponseAgree:  constant.GroupApplicationAcceptedNotification,
 		constant.GroupResponseRefuse: constant.GroupApplicationRejectedNotification,
@@ -806,13 +807,15 @@ func TestKnownIssue_ApplicationAnswerTellsAdminsTheyAreTheApplicant(t *testing.T
 			e.addRequest("stranger1", model.GroupRequest{})
 			_, err := e.s.GroupApplicationResponse(asUser("owner"), &pbgroup.GroupApplicationResponseReq{GroupID: envGroup, FromUserID: "stranger1", HandleResult: result})
 			require.NoError(t, err)
+			got := map[string]int32{}
 			for _, n := range e.notices() {
 				if n.Type == contentType {
 					var tips sdkws.GroupApplicationAcceptedTips
 					n.decode(t, &tips)
-					require.EqualValues(t, applicantReceiver, tips.ReceiverAs, n.RecvID)
+					got[n.RecvID] = tips.ReceiverAs
 				}
 			}
+			require.Equal(t, map[string]int32{"owner": adminReceiver, "admin1": adminReceiver, "admin2": adminReceiver, "stranger1": applicantReceiver}, got)
 		})
 	}
 }

@@ -476,18 +476,19 @@ func (g *NotificationSender) GroupApplicationAcceptedNotification(ctx context.Co
 	if err = g.fillOpUser(ctx, &opUser, group.GroupID); err != nil {
 		return
 	}
-	tips := &sdkws.GroupApplicationAcceptedTips{
-		Group:     group,
-		OpUser:    opUser,
-		HandleMsg: req.HandledMsg,
-		Uuid:      g.uuid(),
-		Request:   request,
-	}
+	uuid := g.uuid()
 	for _, userID := range append(userIDs, req.FromUserID) {
+		// The notification is sent later, so every receiver needs his own tips.
+		tips := &sdkws.GroupApplicationAcceptedTips{
+			Group:      group,
+			OpUser:     opUser,
+			HandleMsg:  req.HandledMsg,
+			ReceiverAs: adminReceiver,
+			Uuid:       uuid,
+			Request:    request,
+		}
 		if userID == req.FromUserID {
 			tips.ReceiverAs = applicantReceiver
-		} else {
-			tips.ReceiverAs = adminReceiver
 		}
 		g.Notification(ctx, mcontext.GetOpUserID(ctx), userID, constant.GroupApplicationAcceptedNotification, tips)
 	}
@@ -520,18 +521,19 @@ func (g *NotificationSender) GroupApplicationRejectedNotification(ctx context.Co
 	if err = g.fillOpUser(ctx, &opUser, group.GroupID); err != nil {
 		return
 	}
-	tips := &sdkws.GroupApplicationRejectedTips{
-		Group:     group,
-		OpUser:    opUser,
-		HandleMsg: req.HandledMsg,
-		Uuid:      g.uuid(),
-		Request:   request,
-	}
+	uuid := g.uuid()
 	for _, userID := range append(userIDs, req.FromUserID) {
+		// The notification is sent later, so every receiver needs his own tips.
+		tips := &sdkws.GroupApplicationRejectedTips{
+			Group:      group,
+			OpUser:     opUser,
+			HandleMsg:  req.HandledMsg,
+			ReceiverAs: adminReceiver,
+			Uuid:       uuid,
+			Request:    request,
+		}
 		if userID == req.FromUserID {
 			tips.ReceiverAs = applicantReceiver
-		} else {
-			tips.ReceiverAs = adminReceiver
 		}
 		g.Notification(ctx, mcontext.GetOpUserID(ctx), userID, constant.GroupApplicationRejectedNotification, tips)
 	}
