@@ -200,6 +200,22 @@ func TestPushSingle_FallsBackToOfflinePush(t *testing.T) {
 	})
 }
 
+// Every message type needs a title, vendors reject or hide a push without one.
+func TestOfflinePush_MentionHasTitle(t *testing.T) {
+	m := groupMsg(nil)
+	m.ContentType, m.Content = constant.AtText, []byte(`{"text":"hi @bob","atUserList":["bob"]}`)
+	want := constant.ContentType2PushContent[constant.AtText]
+	require.NotEmpty(t, want)
+	for name, get := range map[string]func(*sdkws.MsgData) (string, string, *options.Opts, error){
+		"push": (&ConsumerHandler{}).getOfflinePushInfos, "offline push": (&OfflinePushConsumerHandler{}).getOfflinePushInfos,
+	} {
+		title, content, _, err := get(m)
+		require.NoError(t, err)
+		require.Equal(t, want, title, name)
+		require.Equal(t, want, content, name)
+	}
+}
+
 func TestPushSingle_RespectsOptions(t *testing.T) {
 	f := newPushFixture("alice")
 	f.handle(t, singleMsg(map[string]bool{constant.IsOfflinePush: false}))
