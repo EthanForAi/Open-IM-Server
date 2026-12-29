@@ -313,9 +313,7 @@ func TestUserUpdateMaps(t *testing.T) {
 	}), "a given empty value clears the field")
 }
 
-// KNOWN ISSUE, current behavior. The column of model.User is "app_manger_level", so the level goes into another field and
-// changing it has no effect. It must use the column of the model, but only together with a permission check: users may
-// call UpdateUserInfo for themselves and would be able to raise their own level.
-func TestKnownIssue_UserPb2DBMapWritesUnknownLevelColumn(t *testing.T) {
-	require.Equal(t, map[string]any{"app_manager_level": int32(2)}, UserPb2DBMap(&sdkws.UserInfo{AppMangerLevel: 2}))
+// UpdateUserInfo writes this map and users may call it for themselves, so they must not be able to raise their own level.
+func TestUserPb2DBMap_NeverWritesTheLevel(t *testing.T) {
+	require.Equal(t, map[string]any{}, UserPb2DBMap(&sdkws.UserInfo{AppMangerLevel: constant.AppAdmin}))
 }

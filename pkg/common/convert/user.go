@@ -50,6 +50,8 @@ func UserPb2DB(user *sdkws.UserInfo) *relationtb.User {
 	}
 }
 
+// UserPb2DBMap returns the fields users may change themselves. The level is not one of them, it would let every user become
+// an administrator or a notification account.
 func UserPb2DBMap(user *sdkws.UserInfo) map[string]any {
 	if user == nil {
 		return nil
@@ -59,7 +61,6 @@ func UserPb2DBMap(user *sdkws.UserInfo) map[string]any {
 		"nickname":            user.Nickname,
 		"face_url":            user.FaceURL,
 		"ex":                  user.Ex,
-		"app_manager_level":   user.AppMangerLevel,
 		"global_recv_msg_opt": user.GlobalRecvMsgOpt,
 	}
 	for key, value := range fields {
