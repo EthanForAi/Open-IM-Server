@@ -84,10 +84,9 @@ func TestOnlineStatus_Errors(t *testing.T) {
 	assert.Equal(t, 500, postAPI(t, r, "admin", detailPath, onlineReq).ErrCode)
 }
 
-// KNOWN ISSUE, current behavior. Malformed JSON is the caller's mistake and is 1001 on all other endpoints.
-func TestKnownIssue_OnlineStatusReportsBadJSONAsServerError(t *testing.T) {
+func TestOnlineStatus_BadJSONIsAnArgumentError(t *testing.T) {
 	r, _ := newAPIRouter(t, apiTestConfig())
-	assert.Equal(t, 500, postAPI(t, r, "admin", onlinePath, "x").ErrCode)
+	assert.Equal(t, 1001, postAPI(t, r, "admin", onlinePath, "x").ErrCode)
 }
 
 func TestOnlineTokenDetail_GroupsTokensByPlatform(t *testing.T) {
@@ -109,12 +108,11 @@ func TestOnlineTokenDetail_GroupsTokensByPlatform(t *testing.T) {
 	assert.Equal(t, map[int32][]string{5: {"t1", "t2", "t3"}, 1: {"t4"}}, got)
 }
 
-// KNOWN ISSUE, current behavior. A caller who is not an admin gets success with an empty list, which reads as
-// "nobody is online". No token is revealed, but the answer should be 1002 as for get_users_online_status.
-func TestKnownIssue_TokenDetailHidesThePermissionError(t *testing.T) {
+// Success with an empty list would read as "nobody is online".
+func TestOnlineTokenDetail_ReportsThePermissionError(t *testing.T) {
 	r, reg := newAPIRouter(t, apiTestConfig())
 	reg.gateways = []grpc.ClientConnInterface{&apiGateway{err: servererrs.ErrNoPermission.Wrap()}}
 	got := postAPI(t, r, "alice", detailPath, onlineReq)
-	assert.Zero(t, got.ErrCode)
+	assert.Equal(t, 1002, got.ErrCode)
 	assert.Contains(t, []string{"", "null"}, string(got.Data))
 }
