@@ -114,19 +114,20 @@ func TestGrpcHandler_BackgroundStatus(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// KNOWN ISSUE, current behavior. A signaling request (1004) is forwarded without its content: the message
-// service receives nil and answers "msgData is nil", so signaling can never work through this identifier.
-// It should forward the payload, or be rejected as unsupported.
-func TestKnownIssue_SignalMessageDropsItsPayload(t *testing.T) {
+func TestGrpcHandler_SignalMessageIsForwardedWithItsPayload(t *testing.T) {
 	h, rpc, _ := newGwGrpcHandler()
 	req := gwReq(WSSendSignalMsg)
-	req.Data = mustGwMarshal(t, &sdkws.MsgData{SendID: "alice"})
+	req.Data = mustGwMarshal(t, gwMsg)
 	_, err := h.SendSignalMessage(context.Background(), &req)
 	require.NoError(t, err)
 	assert.Equal(t, "SendMsg", rpc.method)
-	assert.Nil(t, rpc.req.(*msg.SendMsgReq))
+	assert.True(t, proto.Equal(gwMsg, rpc.req.(*msg.SendMsgReq).MsgData))
 
 	rpc.err = errGwDownstream
 	_, err = h.SendSignalMessage(context.Background(), &req)
 	assert.ErrorIs(t, err, errGwDownstream)
+
+	req.Data = []byte{0xff}
+	_, err = h.SendSignalMessage(context.Background(), &req)
+	assert.Error(t, err)
 }
