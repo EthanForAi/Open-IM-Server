@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/openimsdk/open-im-server/v3/pkg/authverify"
@@ -136,6 +137,9 @@ func (t *thirdServer) AuthSign(ctx context.Context, req *third.AuthSignReq) (*th
 
 func (t *thirdServer) CompleteMultipartUpload(ctx context.Context, req *third.CompleteMultipartUploadReq) (*third.CompleteMultipartUploadResp, error) {
 	if err := t.checkUploadName(ctx, req.Name); err != nil {
+		return nil, err
+	}
+	if err := checkUploadID(req.UploadID); err != nil {
 		return nil, err
 	}
 	result, err := t.s3dataBase.CompleteMultipartUpload(ctx, req.UploadID, req.Parts)
@@ -261,6 +265,9 @@ func (t *thirdServer) CompleteFormData(ctx context.Context, req *third.CompleteF
 	if err := t.checkUploadName(ctx, mate.Name); err != nil {
 		return nil, err
 	}
+	if err := checkFormDataKey(ctx, mate.Key); err != nil {
+		return nil, err
+	}
 	info, err := t.s3dataBase.StatObject(ctx, mate.Key)
 	if err != nil {
 		return nil, err
@@ -282,6 +289,40 @@ func (t *thirdServer) CompleteFormData(ctx context.Context, req *third.CompleteF
 		return nil, err
 	}
 	return &third.CompleteFormDataResp{Url: t.apiAddress(req.UrlPrefix, mate.Name)}, nil
+}
+
+// checkFormDataKey checks that InitiateFormData can have given the key to the user. The ID is not signed, so a user could
+// name the file of somebody else. Admins choose their keys.
+func checkFormDataKey(ctx context.Context, key string) error {
+	opUserID := mcontext.GetOpUserID(ctx)
+	if authverify.CheckUserIsAdmin(ctx, opUserID) {
+		return nil
+	}
+	date, _, _ := strings.Cut(strings.TrimPrefix(key, cont.DirectPath+"/"), "/")
+	if key != path.Join(cont.DirectPath, date, opUserID, path.Base(key)) {
+		return errs.ErrNoPermission.WrapMsg("the file belongs to somebody else")
+	}
+	return nil
+}
+
+// checkUploadID checks the key in the ID of a presigned upload. The ID is not signed, and the file is deleted when the
+// upload is completed. Only a temporary file may be named, or a user could delete the files of others.
+func checkUploadID(uploadID string) error {
+	data, err := base64.StdEncoding.DecodeString(uploadID)
+	if err != nil {
+		return errs.ErrArgs.WrapMsg("invalid upload id " + err.Error())
+	}
+	var id struct { // written by the package cont
+		Type int    `json:"a"`
+		Key  string `json:"c"`
+	}
+	if err := json.Unmarshal(data, &id); err != nil {
+		return errs.ErrArgs.WrapMsg("invalid upload id " + err.Error())
+	}
+	if id.Type == cont.UploadTypePresigned && (!strings.HasPrefix(id.Key, "openim/temp/") || path.Clean(id.Key) != id.Key) {
+		return errs.ErrNoPermission.WrapMsg("not a temporary file")
+	}
+	return nil
 }
 
 func (t *thirdServer) apiAddress(prefix, name string) string {

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -381,7 +382,7 @@ func TestAuthSign(t *testing.T) {
 }
 
 func TestCompleteMultipartUpload(t *testing.T) {
-	req := &pbthird.CompleteMultipartUploadReq{UploadID: "u1", Parts: []string{"e1"}, Name: "alice/a.png", ContentType: "image/png", Cause: "msg-picture", UrlPrefix: "http://api/object/"}
+	req := &pbthird.CompleteMultipartUploadReq{UploadID: "e30=", Parts: []string{"e1"}, Name: "alice/a.png", ContentType: "image/png", Cause: "msg-picture", UrlPrefix: "http://api/object/"}
 	h := newThirdHarness()
 	h.s3db.completed = &cont.UploadResult{Hash: "h", Key: "hash/h", Size: 10}
 	resp, err := h.CompleteMultipartUpload(thirdAs("alice"), req)
@@ -523,17 +524,67 @@ func TestCompleteFormData(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The ID is plain base64 JSON without a signature, and its key is not checked. A user can
-// write one by hand and get a download URL for any file in the bucket whose key is known. A key outside of the folder
-// which InitiateFormData gave to this user must be rejected with ErrNoPermission.
-func TestKnownIssue_CompleteFormDataAcceptsForgedKey(t *testing.T) {
-	const foreign = "openim/direct/20240101/bob/secret.pdf"
-	h := newThirdHarness()
-	h.s3db.stat = &s3.ObjectInfo{Key: foreign, Size: 7}
-	resp, err := h.CompleteFormData(thirdAs("mallory"), &pbthird.CompleteFormDataReq{Id: thirdFormID(FormDataMate{Name: "mallory/x", Size: 7, Key: foreign}), UrlPrefix: "/"})
-	require.NoError(t, err)
-	require.Equal(t, "/mallory/x", resp.Url)
-	require.Equal(t, foreign, h.s3db.saved[0].Key)
+// The ID is plain base64 JSON, so a user can write one by hand.
+func TestCompleteFormData_ChecksWhoOwnsTheKey(t *testing.T) {
+	for _, tt := range []struct {
+		user, key string
+		ok        bool
+	}{
+		{"mallory", "openim/direct/20240101/mallory/x.pdf", true},
+		{"mallory", "openim/direct/20240101/bob/secret.pdf", false},
+		{"mallory", "openim/direct/20240101/mallory/../bob/secret.pdf", false},
+		{"mallory", "openim/direct/20240101/mallory/bob/secret.pdf", false},
+		{"mallory", "openim/direct/mallory/secret.pdf", false},
+		{"mallory", "openim/data/hash/0123", false},
+		{"mallory", "20240101/mallory/x.pdf", false},
+		{"mallory", "", false},
+		{"imAdmin", "any/key", true},
+	} {
+		h := newThirdHarness()
+		h.s3db.stat = &s3.ObjectInfo{Key: tt.key, Size: 7}
+		_, err := h.CompleteFormData(thirdAs(tt.user), &pbthird.CompleteFormDataReq{Id: thirdFormID(FormDataMate{Name: tt.user + "/x", Size: 7, Key: tt.key}), UrlPrefix: "/"})
+		if tt.ok {
+			require.NoError(t, err, tt.key)
+			require.Equal(t, tt.key, h.s3db.saved[0].Key)
+		} else {
+			require.True(t, errs.ErrNoPermission.Is(err), "%s: got %v", tt.key, err)
+			require.Empty(t, h.s3db.saved)
+		}
+	}
+}
+
+func TestFormData_InitiatedUploadCanBeCompleted(t *testing.T) {
+	for _, user := range []string{"alice", "a-b_c.d", "imAdmin"} {
+		h := newThirdHarness()
+		h.s3db.form = &s3.FormData{}
+		started, err := h.InitiateFormData(thirdAs(user), &pbthird.InitiateFormDataReq{Name: user + "/a.png", Size: 7})
+		require.NoError(t, err)
+		h.s3db.stat = &s3.ObjectInfo{Key: h.s3db.formArgs[0].(string), Size: 7}
+		_, err = h.CompleteFormData(thirdAs(user), &pbthird.CompleteFormDataReq{Id: started.Id, UrlPrefix: "/"})
+		require.NoError(t, err)
+	}
+}
+
+// Completing a presigned upload deletes the file named in the ID.
+func TestCompleteMultipartUpload_OnlyTemporaryFilesArePresigned(t *testing.T) {
+	complete := func(id string) error {
+		h := newThirdHarness()
+		h.s3db.completed = &cont.UploadResult{Key: "hash/h"}
+		_, err := h.CompleteMultipartUpload(thirdAs("mallory"), &pbthird.CompleteMultipartUploadReq{UploadID: id, Name: "mallory/x", UrlPrefix: "/"})
+		return err
+	}
+	id := func(uploadType int, key string) string {
+		return base64.StdEncoding.EncodeToString(fmt.Appendf(nil, `{"a":%d,"c":%q,"d":7,"e":"h"}`, uploadType, key))
+	}
+	require.NoError(t, complete(id(cont.UploadTypePresigned, "openim/temp/20240101/h_7_uuid.presigned")))
+	require.NoError(t, complete(id(cont.UploadTypeMultipart, "openim/data/hash/h")))
+	for _, key := range []string{"openim/direct/20240101/bob/secret.pdf", "openim/data/hash/h", "openim/temp/../direct/20240101/bob/secret.pdf", ""} {
+		err := complete(id(cont.UploadTypePresigned, key))
+		require.True(t, errs.ErrNoPermission.Is(err), "%s: got %v", key, err)
+	}
+	for _, bad := range []string{"%%%", base64.StdEncoding.EncodeToString([]byte("no json"))} {
+		require.True(t, errs.ErrArgs.Is(complete(bad)))
+	}
 }
 
 // ---- cleanup of outdated files ----
