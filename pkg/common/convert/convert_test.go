@@ -78,13 +78,10 @@ func TestConversationConversion(t *testing.T) {
 	require.Empty(t, ConversationsPb2DB(nil))
 }
 
-// KNOWN ISSUE, current behavior. The time of the last message destruct is lost on the way into the database model, the
-// opposite direction converts it. It must be the same time. Nothing calls this function at the moment, but
-// SetConversation copies the fields in the same way.
-func TestKnownIssue_ConversationPb2DBLosesDestructTime(t *testing.T) {
+func TestConversationPb2DB_KeepsDestructTime(t *testing.T) {
 	pb := &pbconversation.Conversation{LatestMsgDestructTime: convertMilli}
-	require.True(t, ConversationPb2DB(pb).LatestMsgDestructTime.IsZero())
-	require.True(t, ConversationsPb2DB([]*pbconversation.Conversation{pb})[0].LatestMsgDestructTime.IsZero())
+	require.Equal(t, convertTime, ConversationPb2DB(pb).LatestMsgDestructTime)
+	require.Equal(t, convertTime, ConversationsPb2DB([]*pbconversation.Conversation{pb})[0].LatestMsgDestructTime)
 }
 
 func convertFriend() *model.Friend {
@@ -121,13 +118,13 @@ func TestFriendDB2Pb(t *testing.T) {
 	require.ErrorIs(t, err, errConvertStub)
 }
 
-// KNOWN ISSUE, current behavior. FriendDB2Pb returns only the user and the time. The remark, the pin and the other fields
-// must be filled as in FriendsDB2Pb. Nothing calls this function at the moment.
-func TestKnownIssue_FriendDB2PbLosesFields(t *testing.T) {
+func TestFriendDB2Pb_KeepsAllFields(t *testing.T) {
 	var asked []string
 	got, err := FriendDB2Pb(context.Background(), convertFriend(), convertUsers(&asked))
 	require.NoError(t, err)
-	require.Equal(t, &sdkws.FriendInfo{FriendUser: convertUser("bob"), CreateTime: convertTime.Unix()}, got)
+	require.Equal(t, &sdkws.FriendInfo{
+		OwnerUserID: "alice", Remark: "bobby", CreateTime: convertTime.Unix(), AddSource: 3, OperatorUserID: "op", Ex: "friend-ex", IsPinned: true, FriendUser: convertUser("bob"),
+	}, got)
 }
 
 func TestFriendPb2DB(t *testing.T) {
@@ -201,20 +198,26 @@ func TestBlackDB2Pb(t *testing.T) {
 	require.ErrorIs(t, err, errConvertStub)
 }
 
-// KNOWN ISSUE, current behavior. The user service leaves out users it does not know, and these conversions use the missing
-// entry without a check. One deleted user makes the whole list fail. The entry must be returned with only the user ID.
-func TestKnownIssue_MissingUserPanics(t *testing.T) {
+// The user service leaves out users it does not know. They keep their entry, with only the user ID.
+func TestMissingUserKeepsItsEntry(t *testing.T) {
 	var asked []string
 	ctx := context.Background()
-	for name, call := range map[string]func(){
-		"friends": func() { _, _ = FriendsDB2Pb(ctx, []*model.Friend{{FriendUserID: "deleted"}}, convertUsers(&asked)) },
-		"blacks":  func() { _, _ = BlackDB2Pb(ctx, []*model.Black{{BlockUserID: "deleted"}}, convertUsers(&asked)) },
-		"friend requests": func() {
-			_, _ = FriendRequestDB2Pb(ctx, []*model.FriendRequest{{FromUserID: "deleted", ToUserID: "bob"}}, convertCommonUsers)
-		},
-	} {
-		t.Run(name, func(t *testing.T) { require.Panics(t, call) })
-	}
+	friends, err := FriendsDB2Pb(ctx, []*model.Friend{{FriendUserID: "deleted", Remark: "old friend", CreateTime: convertTime}, {FriendUserID: "bob", CreateTime: convertTime}}, convertUsers(&asked))
+	require.NoError(t, err)
+	require.Equal(t, []*sdkws.FriendInfo{
+		{Remark: "old friend", CreateTime: convertTime.Unix(), FriendUser: &sdkws.UserInfo{UserID: "deleted"}},
+		{CreateTime: convertTime.Unix(), FriendUser: convertUser("bob")},
+	}, friends)
+
+	blacks, err := BlackDB2Pb(ctx, []*model.Black{{BlockUserID: "deleted", CreateTime: convertTime}}, convertUsers(&asked))
+	require.NoError(t, err)
+	require.Equal(t, []*sdkws.BlackInfo{{CreateTime: convertTime.Unix(), BlackUserInfo: &sdkws.PublicUserInfo{UserID: "deleted"}}}, blacks)
+
+	requests, err := FriendRequestDB2Pb(ctx, []*model.FriendRequest{{FromUserID: "deleted", ToUserID: "bob"}, {FromUserID: "bob", ToUserID: "deleted"}}, convertCommonUsers)
+	require.NoError(t, err)
+	require.Len(t, requests, 2)
+	require.Equal(t, []string{"deleted", "", "bob", "nick-bob"}, []string{requests[0].FromUserID, requests[0].FromNickname, requests[0].ToUserID, requests[0].ToNickname})
+	require.Equal(t, []string{"bob", "nick-bob", "deleted", ""}, []string{requests[1].FromUserID, requests[1].FromNickname, requests[1].ToUserID, requests[1].ToNickname})
 }
 
 func TestGroupConversion(t *testing.T) {

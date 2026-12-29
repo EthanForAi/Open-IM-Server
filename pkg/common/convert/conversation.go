@@ -15,6 +15,8 @@
 package convert
 
 import (
+	"time"
+
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/model"
 	"github.com/openimsdk/protocol/conversation"
 	"github.com/openimsdk/tools/utils/datautil"
@@ -41,11 +43,18 @@ func ConversationsDB2Pb(conversationsDB []*model.Conversation) (conversationsPB 
 	return conversationsPB
 }
 
+func setLatestMsgDestructTime(conversationDB *model.Conversation, conversationPB *conversation.Conversation) {
+	if conversationPB.LatestMsgDestructTime != 0 {
+		conversationDB.LatestMsgDestructTime = time.UnixMilli(conversationPB.LatestMsgDestructTime)
+	}
+}
+
 func ConversationPb2DB(conversationPB *conversation.Conversation) *model.Conversation {
 	conversationDB := &model.Conversation{}
 	if err := datautil.CopyStructFields(conversationDB, conversationPB); err != nil {
 		return nil
 	}
+	setLatestMsgDestructTime(conversationDB, conversationPB)
 	return conversationDB
 }
 
@@ -55,6 +64,7 @@ func ConversationsPb2DB(conversationsPB []*conversation.Conversation) (conversat
 		if err := datautil.CopyStructFields(conversationDB, conversationPB); err != nil {
 			continue
 		}
+		setLatestMsgDestructTime(conversationDB, conversationPB)
 		conversationsDB = append(conversationsDB, conversationDB)
 	}
 	return conversationsDB

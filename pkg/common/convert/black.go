@@ -42,10 +42,10 @@ func BlackDB2Pb(ctx context.Context, blackDBs []*model.Black, f func(ctx context
 			Ex:             blackDB.Ex,
 			OperatorUserID: blackDB.OperatorUserID,
 			BlackUserInfo: &sdkws.PublicUserInfo{
-				UserID:   userInfos[blackDB.BlockUserID].UserID,
-				Nickname: userInfos[blackDB.BlockUserID].Nickname,
-				FaceURL:  userInfos[blackDB.BlockUserID].FaceURL,
-				Ex:       userInfos[blackDB.BlockUserID].Ex,
+				UserID:   blackDB.BlockUserID,
+				Nickname: userInfos[blackDB.BlockUserID].GetNickname(), // the user may be missing
+				FaceURL:  userInfos[blackDB.BlockUserID].GetFaceURL(),
+				Ex:       userInfos[blackDB.BlockUserID].GetEx(),
 			},
 		}
 		blackPbs = append(blackPbs, blackPb)
