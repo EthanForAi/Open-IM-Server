@@ -317,7 +317,7 @@ func (g *groupServer) CreateGroup(ctx context.Context, req *pbgroup.CreateGroupR
 	}
 
 	reqCallBackAfter := &pbgroup.CreateGroupReq{
-		MemberUserIDs: userIDs,
+		MemberUserIDs: req.MemberUserIDs,
 		GroupInfo:     resp.GroupInfo,
 		OwnerUserID:   req.OwnerUserID,
 		AdminUserIDs:  req.AdminUserIDs,
@@ -953,7 +953,7 @@ func (g *groupServer) JoinGroup(ctx context.Context, req *pbgroup.JoinGroupReq) 
 
 	reqCall := &callbackstruct.CallbackJoinGroupReq{
 		GroupID:    req.GroupID,
-		GroupType:  string(group.GroupType),
+		GroupType:  strconv.Itoa(int(group.GroupType)),
 		ApplyID:    req.InviterUserID,
 		ReqMessage: req.ReqMessage,
 		Ex:         req.Ex,
@@ -1561,7 +1561,7 @@ func (g *groupServer) DismissGroup(ctx context.Context, req *pbgroup.DismissGrou
 		GroupID:   req.GroupID,
 		OwnerID:   owner.UserID,
 		MembersID: membersID,
-		GroupType: string(group.GroupType),
+		GroupType: strconv.Itoa(int(group.GroupType)),
 	}
 
 	g.webhookAfterDismissGroup(ctx, &g.config.WebhooksConfig.AfterDismissGroup, cbReq)
