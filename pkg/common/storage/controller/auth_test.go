@@ -248,10 +248,9 @@ func TestAuthDatabase_ReadsAndWritesTheCache(t *testing.T) {
 	require.ErrorIs(t, db.GetTemporaryTokensWithoutError(context.Background(), "alice", 1, "tk"), errCtrl)
 }
 
-// KNOWN ISSUE, current behavior.
-// maxNumOneEnd 0 (for example when the line is missing from share.yml) must not break the login.
-// With policy 0 the second login on a platform cuts the token list beyond its end and panics.
-func TestKnownIssue_LoginPanicsWithoutALoginLimit(t *testing.T) {
+// maxNumOneEnd is 0 for example when the line is missing from share.yml.
+func TestCreateToken_WithoutALoginLimit(t *testing.T) {
 	db, _ := newAuth(t, constant.DefalutNotKick, 0, map[int]int{constant.IOSPlatformID: 1})
-	require.Panics(t, func() { _, _ = db.CreateToken(context.Background(), "alice", constant.IOSPlatformID) })
+	_, err := db.CreateToken(context.Background(), "alice", constant.IOSPlatformID)
+	require.NoError(t, err)
 }
