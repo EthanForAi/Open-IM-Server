@@ -352,15 +352,14 @@ func TestKnownIssue_AfterCreateGroupListsOwnerAndAdminsTwice(t *testing.T) {
 	}, req["initMemberList"])
 }
 
-// KNOWN ISSUE, current behavior. When the members are deleted too, they are read after the deletion, so the business
-// system gets no members. It should get those who were in the group.
-func TestKnownIssue_AfterDismissGroupLosesDeletedMembers(t *testing.T) {
+func TestGroupWebhook_AfterDismissGroupHasDeletedMembers(t *testing.T) {
 	e := newGroupEnv(t)
 	hooks := e.useWebhooks(nil)
 	e.cfg.WebhooksConfig.AfterDismissGroup = envAfter
 	_, err := e.s.DismissGroup(asUser("owner"), &pbgroup.DismissGroupReq{GroupID: envGroup, DeleteMember: true})
 	require.NoError(t, err)
-	require.Empty(t, hooks.received(t, callbackstruct.CallbackAfterDisMissGroupCommand)[0]["membersID"])
+	require.Empty(t, e.db.userIDs(envGroup))
+	require.Equal(t, []any{"owner", "admin1", "admin2", "member1", "member2"}, hooks.received(t, callbackstruct.CallbackAfterDisMissGroupCommand)[0]["membersID"])
 }
 
 // KNOWN ISSUE, current behavior. The answer to both callbacks before a change of the group info has a notification

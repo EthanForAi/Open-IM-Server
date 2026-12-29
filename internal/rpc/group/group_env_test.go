@@ -431,8 +431,8 @@ func (d *envDB) CreateGroup(_ context.Context, groups []*model.Group, members []
 	return nil
 }
 
-func (d *envDB) DeleteGroupMember(_ context.Context, groupID string, userIDs []string) error {
-	if err := d.enter("DeleteGroupMember"); err != nil {
+func (d *envDB) DeleteGroupMember(ctx context.Context, groupID string, userIDs []string) error {
+	if err := errors.Join(d.enter("DeleteGroupMember"), ctx.Err()); err != nil {
 		return err
 	}
 	d.members = slices.DeleteFunc(d.members, func(m *model.GroupMember) bool {
@@ -745,13 +745,14 @@ type envConvRPC struct {
 	createErr error
 	setErr    error
 	maxSeqs   map[string]int64 // user -> max seq
+	onCreate  func()           // called when conversations are to be created
 	created   []string
 	marked    []string // users whose conversation was marked with the announcement
 }
 
-func (c *envConvRPC) SetConversationMaxSeq(_ context.Context, in *pbconv.SetConversationMaxSeqReq, _ ...grpc.CallOption) (*pbconv.SetConversationMaxSeqResp, error) {
-	if c.maxSeqErr != nil {
-		return nil, c.maxSeqErr
+func (c *envConvRPC) SetConversationMaxSeq(ctx context.Context, in *pbconv.SetConversationMaxSeqReq, _ ...grpc.CallOption) (*pbconv.SetConversationMaxSeqResp, error) {
+	if err := errors.Join(c.maxSeqErr, ctx.Err()); err != nil {
+		return nil, err
 	}
 	for _, id := range in.OwnerUserID {
 		c.maxSeqs[id] = in.MaxSeq
@@ -760,6 +761,9 @@ func (c *envConvRPC) SetConversationMaxSeq(_ context.Context, in *pbconv.SetConv
 }
 
 func (c *envConvRPC) CreateGroupChatConversations(_ context.Context, in *pbconv.CreateGroupChatConversationsReq, _ ...grpc.CallOption) (*pbconv.CreateGroupChatConversationsResp, error) {
+	if c.onCreate != nil {
+		c.onCreate()
+	}
 	if c.createErr != nil {
 		return nil, c.createErr
 	}
@@ -951,7 +955,9 @@ func (e *groupEnv) requireUntouched() {
 	e.t.Helper()
 	require.Empty(e.t, e.db.writes)
 	require.Empty(e.t, e.notices())
-	require.Empty(e.t, e.conv.maxSeqs)
+	for userID, maxSeq := range e.conv.maxSeqs {
+		require.Zero(e.t, maxSeq, "%s can't read new messages", userID) // 0 is no limit
+	}
 }
 
 // asUser is the context of a request made by userID.

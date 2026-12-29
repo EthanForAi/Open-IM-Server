@@ -1,7 +1,6 @@
 package group
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/openimsdk/protocol/constant"
@@ -66,14 +65,6 @@ func envWriteOps() []envWriteOp {
 	}
 }
 
-// envNotRepeatable lists where TestKnownIssue_ErrorAfterTheChangeCannotBeRetried is still true.
-var envNotRepeatable = map[string][]string{
-	"join directly": {"TakeGroup", "FindGroupMemberNum", "GetGroupRoleLevelMemberIDs", "FindGroupMembers"},
-	"accept":        {"TakeGroup", "FindGroupMemberNum", "GetGroupRoleLevelMemberIDs", "FindGroupMembers"},
-	"kick":          {"FindGroupMemberNum"},
-	"dismiss":       {"FindGroupMemberNum", "FindGroupMemberUserID"},
-}
-
 // Every database call of every operation fails once. When the caller gets an error, either nothing was changed or
 // sending the request again must finish the job. When he gets no error, the change must be stored.
 func TestGroupWrites_EachDatabaseCallFails(t *testing.T) {
@@ -94,7 +85,7 @@ func TestGroupWrites_EachDatabaseCallFails(t *testing.T) {
 				case len(e.db.writes) == 0:
 					require.ErrorIs(t, err, errEnvDown)
 					e.requireUntouched()
-				case !slices.Contains(envNotRepeatable[op.name], e.db.failed):
+				default:
 					require.NoError(t, op.call(e), "retry after call %d, %s", call, e.db.failed)
 				}
 			}
@@ -102,18 +93,16 @@ func TestGroupWrites_EachDatabaseCallFails(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. Data that is only needed for the notification is read after the change was stored, and
-// its failure is returned to the caller. A retry is rejected because the change is there already, so what comes after it
-// never happens: nobody hears about the kick or the dismissed group, and the history limits of the member are not set.
-// Such a failure should only be logged, or the data should be read first.
-func TestKnownIssue_ErrorAfterTheChangeCannotBeRetried(t *testing.T) {
-	codes := map[string]int{"join directly": codeArgs, "accept": codeHandled, "kick": codeUserNotFound, "dismiss": codeDismissed}
+// These requests are rejected when they are sent again, so once the change is stored a failure to read data that is only
+// needed for the notification must not be returned, and must not stop what comes after it.
+func TestGroupWrites_NotificationDataFailureIsNotReturned(t *testing.T) {
+	limits := map[string]map[string]int64{"join directly": {"stranger1": 0}, "accept": {"stranger1": 0}, "kick": {"member1": 100}, "dismiss": {}}
 	for _, op := range envWriteOps() {
-		if codes[op.name] == 0 {
+		want, ok := limits[op.name]
+		if !ok {
 			continue
 		}
 		t.Run(op.name, func(t *testing.T) {
-			var found []string
 			for call := 1; ; call++ {
 				e := newGroupEnv(t)
 				e.db.failCall = call
@@ -121,13 +110,11 @@ func TestKnownIssue_ErrorAfterTheChangeCannotBeRetried(t *testing.T) {
 				if e.db.failed == "" {
 					break
 				}
-				if err != nil && len(e.db.writes) > 0 {
-					found = append(found, e.db.failed)
-					requireEnvCode(t, codes[op.name], op.call(e))
-					require.Empty(t, e.conv.maxSeqs)
+				if len(e.db.writes) > 0 {
+					require.NoError(t, err, "call %d, %s", call, e.db.failed)
+					require.Equal(t, want, e.conv.maxSeqs)
 				}
 			}
-			require.Equal(t, envNotRepeatable[op.name], found)
 		})
 	}
 }

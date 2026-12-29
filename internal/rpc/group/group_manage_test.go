@@ -106,30 +106,36 @@ func TestQuitGroup_AppAdminCannotRemoveTheOwner(t *testing.T) {
 	e.requireUntouched()
 }
 
-// KNOWN ISSUE, current behavior. The member is removed first and the last visible seq is stored after that. If the
-// second step fails, the call can not be repeated (he is no member any more), so the limit is never stored and
-// messages sent after he left stay readable for him. The seq should be stored first, or a retry should finish the job.
-func TestKnownIssue_LeavingWithoutMaxSeqWhenSeqFails(t *testing.T) {
+// The last visible seq is stored before the member is removed. Afterwards the call could not be repeated, and messages
+// sent after he left would stay readable for him.
+func TestLeavingGroup_FailureCanBeRetried(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		leave func(e *groupEnv) error
-		again int
 	}{
-		{"kick", func(e *groupEnv) error { return envKick("member1")(e, "owner") }, codeUserNotFound},
+		{"kick", func(e *groupEnv) error { return envKick("member1")(e, "owner") }},
 		{"quit", func(e *groupEnv) error {
 			_, err := e.s.QuitGroup(asUser("member1"), &pbgroup.QuitGroupReq{GroupID: envGroup})
 			return err
-		}, codeNotFound},
+		}},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			e := newGroupEnv(t)
-			e.conv.maxSeqErr = errEnvDown
-			require.ErrorIs(t, tt.leave(e), errEnvDown)
-			require.Nil(t, e.db.member(envGroup, "member1"))
-			e.conv.maxSeqErr = nil
-			requireEnvCode(t, tt.again, tt.leave(e))
-			require.Empty(t, e.conv.maxSeqs)
-		})
+		for name, breakIt := range map[string]func(e *groupEnv, err error){
+			"max seq":       func(e *groupEnv, err error) { e.conv.maxSeqErr = err },
+			"current seq":   func(e *groupEnv, err error) { e.msg.maxSeqErr = err },
+			"remove member": func(e *groupEnv, err error) { e.db.fail["DeleteGroupMember"] = err },
+		} {
+			t.Run(tt.name+"/"+name, func(t *testing.T) {
+				e := newGroupEnv(t)
+				breakIt(e, errEnvDown)
+				require.ErrorIs(t, tt.leave(e), errEnvDown)
+				require.NotNil(t, e.db.member(envGroup, "member1"))
+				e.requireUntouched()
+				breakIt(e, nil)
+				require.NoError(t, tt.leave(e))
+				require.Nil(t, e.db.member(envGroup, "member1"))
+				require.Equal(t, map[string]int64{"member1": 100}, e.conv.maxSeqs)
+			})
+		}
 	}
 }
 
