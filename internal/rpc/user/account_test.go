@@ -75,14 +75,12 @@ func TestUserCommands_Failures(t *testing.T) {
 	require.Empty(t, f.notices())
 }
 
-// KNOWN ISSUE, current behavior. ProcessUserCommandAdd assigns ex to value: the value sent by the user is lost and ex is never stored.
-// The stored command must have the value "value" and the ex "ex".
-func TestKnownIssue_AddUserCommandExOverwritesValue(t *testing.T) {
+func TestProcessUserCommandAdd_StoresValueAndEx(t *testing.T) {
 	f := newUsrFixture(t)
 	_, err := f.srv.ProcessUserCommandAdd(usrAs("alice"), &pbuser.ProcessUserCommandAddReq{
 		UserID: "alice", Type: 1, Uuid: "a", Value: wrapperspb.String("value"), Ex: wrapperspb.String("ex")})
 	require.NoError(t, err)
-	require.Equal(t, []usrCommand{{"alice", 1, "a", "ex", ""}}, f.store.commands)
+	require.Equal(t, []usrCommand{{"alice", 1, "a", "value", "ex"}}, f.store.commands)
 }
 
 func TestAddNotificationAccount(t *testing.T) {
@@ -129,14 +127,15 @@ func TestAddNotificationAccount_Rejected(t *testing.T) {
 	require.ErrorIs(t, err, errUsrStorage)
 }
 
-// KNOWN ISSUE, current behavior. Every lookup error counts as "this ID is free", so when the lookup fails the server goes on and creates the
-// account. Only "not found" means free; any other error must be returned.
-func TestKnownIssue_AddNotificationAccountIgnoresLookupFailure(t *testing.T) {
-	f := newUsrFixture(t)
-	f.failOn("cache.Get")
-	_, err := f.srv.AddNotificationAccount(usrAs("imAdmin"), &pbuser.AddNotificationAccountReq{UserID: "news", NickName: "News", AppMangerLevel: constant.AppNotificationAdmin})
-	require.NoError(t, err)
-	require.NotNil(t, f.store.user("news"))
+// Only "not found" means that an ID is free.
+func TestAddNotificationAccount_LookupFailure(t *testing.T) {
+	for _, id := range []string{"news", ""} {
+		f := newUsrFixture(t)
+		f.failOn("cache.Get")
+		_, err := f.srv.AddNotificationAccount(usrAs("imAdmin"), &pbuser.AddNotificationAccountReq{UserID: id, NickName: "News", AppMangerLevel: constant.AppNotificationAdmin})
+		require.ErrorIs(t, err, errUsrStorage)
+		require.Len(t, f.store.users, 5)
+	}
 }
 
 func TestUpdateNotificationAccountInfo(t *testing.T) {
