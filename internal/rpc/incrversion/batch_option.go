@@ -32,6 +32,9 @@ func (o *BatchOption[A, B]) check() error {
 	if len(o.TargetKeys) == 0 {
 		return o.newError("targetKeys is empty")
 	}
+	if len(o.VersionIDs) != len(o.TargetKeys) || len(o.VersionNumbers) != len(o.TargetKeys) {
+		return o.newError("targetKeys, versionIDs and versionNumbers have different lengths")
+	}
 	if o.Versions == nil {
 		return o.newError("func versions is nil")
 	}
@@ -53,12 +56,14 @@ func (o *BatchOption[A, B]) validVersions() []bool {
 	return valids
 }
 
-func (o *BatchOption[A, B]) equalIDs(objIDs []primitive.ObjectID) []bool {
-	equals := make([]bool, len(o.VersionIDs))
-	for i, versionID := range o.VersionIDs {
-		equals[i] = versionID == objIDs[i].Hex()
+// checkVersions reports a target without a version log, the callers would use it without a check.
+func (o *BatchOption[A, B]) checkVersions(targetKeys []string, versions map[string]*model.VersionLog) error {
+	for _, targetKey := range targetKeys {
+		if versions[targetKey] == nil {
+			return o.newError("no version log of " + targetKey)
+		}
 	}
-	return equals
+	return nil
 }
 
 func (o *BatchOption[A, B]) getVersions(tags *[]int) (versions map[string]*model.VersionLog, err error) {
@@ -87,6 +92,9 @@ func (o *BatchOption[A, B]) getVersions(tags *[]int) (versions map[string]*model
 		if err != nil {
 			return nil, errs.Wrap(err)
 		}
+		if err := o.checkVersions(dIDs, versions); err != nil {
+			return nil, err
+		}
 		return versions, nil
 
 	} else {
@@ -95,18 +103,14 @@ func (o *BatchOption[A, B]) getVersions(tags *[]int) (versions map[string]*model
 			return nil, errs.Wrap(err)
 		}
 
-		objIDs := make([]primitive.ObjectID, len(o.VersionIDs))
-
-		for i, versionID := range o.VersionIDs {
-			objID, _ := primitive.ObjectIDFromHex(versionID)
-			objIDs[i] = objID
+		if err := o.checkVersions(o.TargetKeys, caches); err != nil {
+			return nil, err
 		}
 
-		equals := o.equalIDs(objIDs)
 		for i, valid := range valids {
 			if !valid {
 				(*tags)[i] = tagFull
-			} else if !equals[i] {
+			} else if o.VersionIDs[i] != caches[o.TargetKeys[i]].ID.Hex() {
 				(*tags)[i] = tagFull
 			} else if o.VersionNumbers[i] == uint64(caches[o.TargetKeys[i]].Version) {
 				(*tags)[i] = tagEqual
@@ -124,6 +128,9 @@ func (o *BatchOption[A, B]) getVersions(tags *[]int) (versions map[string]*model
 			versionMap, err := o.Versions(o.Ctx, dIDs, versionNums, limits)
 			if err != nil {
 				return nil, errs.Wrap(err)
+			}
+			if err := o.checkVersions(dIDs, versionMap); err != nil {
+				return nil, err
 			}
 
 			for k, v := range versionMap {

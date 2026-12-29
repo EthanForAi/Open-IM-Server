@@ -106,30 +106,36 @@ func TestQuitGroup_AppAdminCannotRemoveTheOwner(t *testing.T) {
 	e.requireUntouched()
 }
 
-// KNOWN ISSUE, current behavior. The member is removed first and the last visible seq is stored after that. If the
-// second step fails, the call can not be repeated (he is no member any more), so the limit is never stored and
-// messages sent after he left stay readable for him. The seq should be stored first, or a retry should finish the job.
-func TestKnownIssue_LeavingWithoutMaxSeqWhenSeqFails(t *testing.T) {
+// The last visible seq is stored before the member is removed. Afterwards the call could not be repeated, and messages
+// sent after he left would stay readable for him.
+func TestLeavingGroup_FailureCanBeRetried(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		leave func(e *groupEnv) error
-		again int
 	}{
-		{"kick", func(e *groupEnv) error { return envKick("member1")(e, "owner") }, codeUserNotFound},
+		{"kick", func(e *groupEnv) error { return envKick("member1")(e, "owner") }},
 		{"quit", func(e *groupEnv) error {
 			_, err := e.s.QuitGroup(asUser("member1"), &pbgroup.QuitGroupReq{GroupID: envGroup})
 			return err
-		}, codeNotFound},
+		}},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			e := newGroupEnv(t)
-			e.conv.maxSeqErr = errEnvDown
-			require.ErrorIs(t, tt.leave(e), errEnvDown)
-			require.Nil(t, e.db.member(envGroup, "member1"))
-			e.conv.maxSeqErr = nil
-			requireEnvCode(t, tt.again, tt.leave(e))
-			require.Empty(t, e.conv.maxSeqs)
-		})
+		for name, breakIt := range map[string]func(e *groupEnv, err error){
+			"max seq":       func(e *groupEnv, err error) { e.conv.maxSeqErr = err },
+			"current seq":   func(e *groupEnv, err error) { e.msg.maxSeqErr = err },
+			"remove member": func(e *groupEnv, err error) { e.db.fail["DeleteGroupMember"] = err },
+		} {
+			t.Run(tt.name+"/"+name, func(t *testing.T) {
+				e := newGroupEnv(t)
+				breakIt(e, errEnvDown)
+				require.ErrorIs(t, tt.leave(e), errEnvDown)
+				require.NotNil(t, e.db.member(envGroup, "member1"))
+				e.requireUntouched()
+				breakIt(e, nil)
+				require.NoError(t, tt.leave(e))
+				require.Nil(t, e.db.member(envGroup, "member1"))
+				require.Equal(t, map[string]int64{"member1": 100}, e.conv.maxSeqs)
+			})
+		}
 	}
 }
 
@@ -501,16 +507,11 @@ func TestSetGroupInfo_MemberListFailsAfterUpdate(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. A blank group name is detected, but the error is dropped because the returned map is
-// empty. The caller is told that everything worked although none of his changes were stored. It should answer ErrArgs.
-func TestKnownIssue_SetGroupInfoExBlankNameReportsSuccess(t *testing.T) {
+func TestSetGroupInfoEx_RejectsBlankName(t *testing.T) {
 	for name, text := range map[string]string{"empty": "", "spaces": "  "} {
 		t.Run(name, func(t *testing.T) {
-			_, _, _, _, err := UpdateGroupInfoExMap(context.Background(), &pbgroup.SetGroupInfoExReq{GroupName: wrapperspb.String(text)})
-			requireEnvCode(t, codeArgs, err)
-
 			e := newGroupEnv(t)
-			require.NoError(t, envInfoChange{name: &text, introduction: envPtr("i")}.apply(e, "owner", "ex"))
+			requireEnvCode(t, codeArgs, envInfoChange{name: &text, introduction: envPtr("i")}.apply(e, "owner", "ex"))
 			require.Empty(t, e.db.group(envGroup).Introduction)
 			e.requireUntouched()
 		})
@@ -606,17 +607,26 @@ func TestSetGroupMemberInfo_OperatorWithUnknownRole(t *testing.T) {
 	e.requireUntouched()
 }
 
-// KNOWN ISSUE, current behavior. An owner may not step down, to prevent a group without owner, but an app admin can
-// demote him. After that the group can not be changed, transferred by its owner or dismissed any more, because all of
-// them look up the owner first. It should be rejected, TransferGroupOwner is the way to replace an owner.
-func TestKnownIssue_AppAdminCanLeaveGroupWithoutOwner(t *testing.T) {
-	e := newGroupEnv(t)
-	require.NoError(t, envSetMember(e, envAdmin, envRole(envGroup, "owner", constant.GroupOrdinaryUsers)))
-	require.EqualValues(t, constant.GroupOrdinaryUsers, e.role("owner"))
-	_, err := e.s.DismissGroup(asUser(envAdmin), &pbgroup.DismissGroupReq{GroupID: envGroup})
-	requireEnvCode(t, codeNotFound, err)
-	requireEnvCode(t, codeNotFound, envInfoChange{name: envPtr("n")}.apply(e, envAdmin, "ex"))
-	requireEnvCode(t, codeNotFound, envKick("member1")(e, envAdmin))
+// A group without owner can not be changed or dismissed any more. TransferGroupOwner is the way to replace him.
+func TestSetGroupMemberInfo_AppAdminCannotDemoteTheOwner(t *testing.T) {
+	for name, joined := range map[string]bool{"app admin outside the group": false, "app admin in the group": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newGroupEnv(t)
+			if joined {
+				e.db.members = append(e.db.members, &model.GroupMember{GroupID: envGroup, UserID: envAdmin, RoleLevel: constant.GroupOrdinaryUsers})
+			}
+			for _, role := range []int32{constant.GroupOrdinaryUsers, constant.GroupAdmin} {
+				requireEnvCode(t, codeArgs, envSetMember(e, envAdmin, envRole(envGroup, "member1", constant.GroupAdmin), envRole(envGroup, "owner", role)))
+			}
+			require.EqualValues(t, constant.GroupOwner, e.role("owner"))
+			require.EqualValues(t, constant.GroupOrdinaryUsers, e.role("member1"))
+			e.requireUntouched()
+
+			require.NoError(t, envSetMember(e, envAdmin, envNickname(envGroup, "owner"), envRole(envGroup, "admin1", constant.GroupOrdinaryUsers)))
+			require.NotEmpty(t, e.db.member(envGroup, "owner").Nickname)
+			require.EqualValues(t, constant.GroupOrdinaryUsers, e.role("admin1"))
+		})
+	}
 }
 
 // A failed lookup or write must be reported, and nobody may be told about a change that did not happen.

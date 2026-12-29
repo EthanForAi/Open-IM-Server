@@ -328,12 +328,33 @@ func TestKnownIssue_MemberSearchSwapsGroupAndKeyword(t *testing.T) {
 	})
 }
 
-// KNOWN ISSUE, current behavior. The request has a role filter which is validated (0 to 5), but the server ignores it
-// and returns everybody. Filter 1 should return only the owner.
-func TestKnownIssue_MemberListIgnoresFilter(t *testing.T) {
-	resp, err := newGroupEnv(t).s.GetGroupMemberList(asUser("member1"), &pbgroup.GetGroupMemberListReq{GroupID: envGroup, Filter: 1, Pagination: envPage(1, 10)})
-	require.NoError(t, err)
-	require.Len(t, resp.Members, 5)
+func TestGetGroupMemberList_RoleFilter(t *testing.T) {
+	e := newGroupEnv(t)
+	for filter, want := range map[int32][]string{
+		0: {"owner", "admin1", "admin2", "member1", "member2"},
+		1: {"owner"},
+		2: {"admin1", "admin2"},
+		3: {"member1", "member2"},
+		4: {"admin1", "admin2", "member1", "member2"},
+		5: {"owner", "admin1", "admin2"},
+	} {
+		resp, err := e.s.GetGroupMemberList(asUser("member1"), &pbgroup.GetGroupMemberListReq{GroupID: envGroup, Filter: filter, Pagination: envPage(1, 10)})
+		require.NoError(t, err)
+		require.EqualValues(t, len(want), resp.Total, "filter %d", filter)
+		require.Equal(t, want, envMemberIDs(resp.Members), "filter %d", filter)
+	}
+	for page, want := range map[int32][]string{1: {"admin1", "admin2", "member1"}, 2: {"member2"}, 3: {}} {
+		resp, err := e.s.GetGroupMemberList(asUser("member1"), &pbgroup.GetGroupMemberListReq{GroupID: envGroup, Filter: 4, Pagination: envPage(page, 3)})
+		require.NoError(t, err)
+		require.EqualValues(t, 4, resp.Total)
+		require.ElementsMatch(t, want, envMemberIDs(resp.Members), "page %d", page)
+	}
+	for _, call := range []string{"GetGroupRoleLevelMemberIDs", "FindGroupMembers"} {
+		e := newGroupEnv(t)
+		e.db.fail[call] = errEnvDown
+		_, err := e.s.GetGroupMemberList(asUser(envAdmin), &pbgroup.GetGroupMemberListReq{GroupID: envGroup, Filter: 2, Pagination: envPage(1, 10)})
+		require.ErrorIs(t, err, errEnvDown)
+	}
 }
 
 func TestGetGroupMembersCMS_SearchesNickname(t *testing.T) {
@@ -412,13 +433,15 @@ func TestGetGroups(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The owner name in the group list of the management console is his group nickname,
-// which is empty unless he set one. Every other query falls back to the nickname of the user, this one should too.
-func TestKnownIssue_GetGroupsLeavesOwnerNameEmpty(t *testing.T) {
-	resp, err := newGroupEnv(t).s.GetGroups(asUser(envAdmin), &pbgroup.GetGroupsReq{GroupID: envGroup, Pagination: envPage(1, 10)})
-	require.NoError(t, err)
-	require.Equal(t, "owner", resp.Groups[0].GroupOwnerUserID)
-	require.Empty(t, resp.Groups[0].GroupOwnerUserName) // should be nick-owner
+func TestGetGroups_OwnerName(t *testing.T) {
+	e := newGroupEnv(t)
+	for nickname, want := range map[string]string{"": "nick-owner", "boss": "boss"} {
+		e.db.member(envGroup, "owner").Nickname = nickname
+		resp, err := e.s.GetGroups(asUser(envAdmin), &pbgroup.GetGroupsReq{GroupID: envGroup, Pagination: envPage(1, 10)})
+		require.NoError(t, err)
+		require.Equal(t, "owner", resp.Groups[0].GroupOwnerUserID)
+		require.Equal(t, want, resp.Groups[0].GroupOwnerUserName)
+	}
 }
 
 func TestGroupCacheQueries(t *testing.T) {

@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/openimsdk/protocol/constant"
 	pbconv "github.com/openimsdk/protocol/conversation"
@@ -174,8 +175,22 @@ func (g *groupServer) IsNotFound(err error) bool {
 	return errs.ErrRecordNotFound.Is(specialerror.ErrCode(errs.Unwrap(err)))
 }
 
+// checkNewGroupID rejects characters which are not safe in a new group ID. The conversation ID contains the group ID, and
+// the client SDK builds table and index names of its SQL statements from it. Groups that exist already are not checked.
+func checkNewGroupID(groupID string) error {
+	for _, r := range groupID {
+		if strings.ContainsRune("'\"`;\\", r) || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return errs.ErrArgs.WrapMsg("groupID must not contain quotes, semicolons, backslashes, whitespace or control characters")
+		}
+	}
+	return nil
+}
+
 func (g *groupServer) GenGroupID(ctx context.Context, groupID *string) error {
 	if *groupID != "" {
+		if err := checkNewGroupID(*groupID); err != nil {
+			return err
+		}
 		_, err := g.db.TakeGroup(ctx, *groupID)
 		if err == nil {
 			return servererrs.ErrGroupIDExisted.WrapMsg("group id existed " + *groupID)
@@ -276,8 +291,7 @@ func (g *groupServer) CreateGroup(ctx context.Context, req *pbgroup.CreateGroupR
 	}
 	resp := &pbgroup.CreateGroupResp{GroupInfo: &sdkws.GroupInfo{}}
 
-	resp.GroupInfo = convert.Db2PbGroupInfo(group, req.OwnerUserID, uint32(len(userIDs)))
-	resp.GroupInfo.MemberCount = uint32(len(userIDs))
+	resp.GroupInfo = convert.Db2PbGroupInfo(group, req.OwnerUserID, uint32(len(groupMembers)))
 	tips := &sdkws.GroupCreatedTips{
 		Group:          resp.GroupInfo,
 		OperationTime:  group.CreateTime.UnixMilli(),
@@ -288,7 +302,6 @@ func (g *groupServer) CreateGroup(ctx context.Context, req *pbgroup.CreateGroupR
 		tips.MemberList = append(tips.MemberList, g.groupMemberDB2PB(member, userMap[member.UserID].AppMangerLevel))
 		if member.UserID == opUserID {
 			tips.OpUser = g.groupMemberDB2PB(member, userMap[member.UserID].AppMangerLevel)
-			break
 		}
 	}
 	g.notification.GroupCreatedNotification(ctx, tips, req.SendMessage)
@@ -302,7 +315,7 @@ func (g *groupServer) CreateGroup(ctx context.Context, req *pbgroup.CreateGroupR
 	}
 
 	reqCallBackAfter := &pbgroup.CreateGroupReq{
-		MemberUserIDs: userIDs,
+		MemberUserIDs: req.MemberUserIDs,
 		GroupInfo:     resp.GroupInfo,
 		OwnerUserID:   req.OwnerUserID,
 		AdminUserIDs:  req.AdminUserIDs,
@@ -456,25 +469,17 @@ func (g *groupServer) InviteUserToGroup(ctx context.Context, req *pbgroup.Invite
 		return nil, err
 	}
 
-	const singleQuantity = 50
-	for start := 0; start < len(groupMembers); start += singleQuantity {
-		end := min(start+singleQuantity, len(groupMembers))
-		currentMembers := groupMembers[start:end]
-
-		if err := g.db.CreateGroup(ctx, nil, currentMembers); err != nil {
-			return nil, err
-		}
-
-		userIDs := datautil.Slice(currentMembers, func(e *model.GroupMember) string {
-			return e.UserID
-		})
-
-		if len(userIDs) != 0 {
-			g.notification.GroupApplicationAgreeMemberEnterNotification(ctx, req.GroupID, req.SendMessage, opUserID, userIDs...)
-		}
-	}
-	if err := g.setMemberJoinSeq(ctx, req.GroupID, req.InvitedUserIDs); err != nil {
+	if err := g.db.CreateGroup(ctx, nil, groupMembers); err != nil {
 		return nil, err
+	}
+	if err := g.prepareMemberConversations(ctx, req.GroupID, req.InvitedUserIDs); err != nil {
+		return nil, err
+	}
+
+	const singleQuantity = 50
+	for start := 0; start < len(req.InvitedUserIDs); start += singleQuantity {
+		end := min(start+singleQuantity, len(req.InvitedUserIDs))
+		g.notification.GroupApplicationAgreeMemberEnterNotification(ctx, req.GroupID, req.SendMessage, opUserID, req.InvitedUserIDs[start:end]...)
 	}
 	for _, joinReq := range afterJoinGroupRequests(groupMembers, req.Reason) {
 		g.webhookAfterJoinGroup(ctx, &g.config.WebhooksConfig.AfterJoinGroup, joinReq)
@@ -535,7 +540,7 @@ func (g *groupServer) GetGroupMemberList(ctx context.Context, req *pbgroup.GetGr
 		err     error
 	)
 	if req.Keyword == "" {
-		total, members, err = g.db.PageGetGroupMember(ctx, req.GroupID, req.Pagination)
+		total, members, err = g.pageGroupMember(ctx, req)
 	} else {
 		total, members, err = g.db.SearchGroupMember(ctx, req.GroupID, req.Keyword, req.Pagination)
 	}
@@ -549,6 +554,39 @@ func (g *groupServer) GetGroupMemberList(ctx context.Context, req *pbgroup.GetGr
 		Total:   uint32(total),
 		Members: datautil.Batch(convert.Db2PbGroupMember, members),
 	}, nil
+}
+
+// groupMemberFilterRoles are the roles selected by the member filters of the client SDK, any other value selects all members.
+var groupMemberFilterRoles = map[int32][]int32{
+	1: {constant.GroupOwner},
+	2: {constant.GroupAdmin},
+	3: {constant.GroupOrdinaryUsers},
+	4: {constant.GroupAdmin, constant.GroupOrdinaryUsers},
+	5: {constant.GroupOwner, constant.GroupAdmin},
+}
+
+func (g *groupServer) pageGroupMember(ctx context.Context, req *pbgroup.GetGroupMemberListReq) (int64, []*model.GroupMember, error) {
+	roles, ok := groupMemberFilterRoles[req.Filter]
+	if !ok {
+		return g.db.PageGetGroupMember(ctx, req.GroupID, req.Pagination)
+	}
+	var userIDs []string
+	for _, role := range roles {
+		ids, err := g.db.GetGroupRoleLevelMemberIDs(ctx, req.GroupID, role)
+		if err != nil {
+			return 0, nil, err
+		}
+		userIDs = append(userIDs, ids...)
+	}
+	pageIDs := datautil.SlicePaginate(userIDs, req.Pagination)
+	if len(pageIDs) == 0 {
+		return int64(len(userIDs)), nil, nil
+	}
+	members, err := g.db.FindGroupMembers(ctx, req.GroupID, pageIDs)
+	if err != nil {
+		return 0, nil, err
+	}
+	return int64(len(userIDs)), datautil.Order(pageIDs, members, func(e *model.GroupMember) string { return e.UserID }), nil
 }
 
 func (g *groupServer) KickGroupMember(ctx context.Context, req *pbgroup.KickGroupMemberReq) (*pbgroup.KickGroupMemberResp, error) {
@@ -617,11 +655,12 @@ func (g *groupServer) KickGroupMember(ctx context.Context, req *pbgroup.KickGrou
 	if len(ownerUserIDs) > 0 {
 		ownerUserID = ownerUserIDs[0]
 	}
-	if err := g.db.DeleteGroupMember(ctx, group.GroupID, req.KickedUserIDs); err != nil {
-		return nil, err
-	}
 	num, err := g.db.FindGroupMemberNum(ctx, req.GroupID)
 	if err != nil {
+		return nil, err
+	}
+	num -= min(num, uint32(len(req.KickedUserIDs)))
+	if err := g.removeMembers(ctx, req.GroupID, req.KickedUserIDs); err != nil {
 		return nil, err
 	}
 	tips := &sdkws.MemberKickedTips{
@@ -653,9 +692,6 @@ func (g *groupServer) KickGroupMember(ctx context.Context, req *pbgroup.KickGrou
 		tips.KickedUserList = append(tips.KickedUserList, convert.Db2PbGroupMember(memberMap[userID]))
 	}
 	g.notification.MemberKickedNotification(ctx, tips, req.SendMessage)
-	if err := g.deleteMemberAndSetConversationSeq(ctx, req.GroupID, req.KickedUserIDs); err != nil {
-		return nil, err
-	}
 	g.webhookAfterKickGroupMember(ctx, &g.config.WebhooksConfig.AfterKickGroupMember, req)
 
 	return &pbgroup.KickGroupMemberResp{}, nil
@@ -858,6 +894,9 @@ func (g *groupServer) GroupApplicationResponse(ctx context.Context, req *pbgroup
 	if err != nil {
 		return nil, err
 	}
+	if req.HandleResult == constant.GroupResponseAgree && group.Status == constant.GroupStatusDismissed {
+		return nil, servererrs.ErrDismissedAlready.Wrap()
+	}
 	groupRequest, err := g.db.TakeGroupRequest(ctx, req.GroupID, req.FromUserID)
 	if err != nil {
 		return nil, err
@@ -897,6 +936,17 @@ func (g *groupServer) GroupApplicationResponse(ctx context.Context, req *pbgroup
 	if err := g.db.HandlerGroupRequest(ctx, req.GroupID, req.FromUserID, req.HandledMsg, req.HandleResult, member); err != nil {
 		return nil, err
 	}
+	if member != nil {
+		if err := g.prepareMemberConversations(ctx, req.GroupID, []string{req.FromUserID}); err != nil {
+			// Open the application again, otherwise it could not be accepted a second time.
+			undoCtx, cancel := undoContext(ctx)
+			defer cancel()
+			if err := g.db.HandlerGroupRequest(undoCtx, req.GroupID, req.FromUserID, "", 0, nil); err != nil {
+				log.ZError(ctx, "reopen group request failed", err, "groupID", req.GroupID, "userID", req.FromUserID)
+			}
+			return nil, err
+		}
+	}
 	switch req.HandleResult {
 	case constant.GroupResponseAgree:
 		g.notification.GroupApplicationAcceptedNotification(ctx, req)
@@ -904,16 +954,9 @@ func (g *groupServer) GroupApplicationResponse(ctx context.Context, req *pbgroup
 			log.ZDebug(ctx, "GroupApplicationResponse", "member is nil")
 		} else {
 			if groupRequest.InviterUserID == "" {
-				if err = g.notification.MemberEnterNotification(ctx, req.GroupID, req.FromUserID); err != nil {
-					return nil, err
-				}
+				g.notification.MemberEnterNotification(ctx, req.GroupID, req.FromUserID)
 			} else {
-				if err = g.notification.GroupApplicationAgreeMemberEnterNotification(ctx, req.GroupID, nil, groupRequest.InviterUserID, req.FromUserID); err != nil {
-					return nil, err
-				}
-			}
-			if err := g.setMemberJoinSeq(ctx, req.GroupID, []string{req.FromUserID}); err != nil {
-				return nil, err
+				g.notification.GroupApplicationAgreeMemberEnterNotification(ctx, req.GroupID, nil, groupRequest.InviterUserID, req.FromUserID)
 			}
 			for _, joinReq := range afterJoinGroupRequests([]*model.GroupMember{member}, groupRequest.ReqMsg) {
 				g.webhookAfterJoinGroup(ctx, &g.config.WebhooksConfig.AfterJoinGroup, joinReq)
@@ -941,7 +984,7 @@ func (g *groupServer) JoinGroup(ctx context.Context, req *pbgroup.JoinGroupReq) 
 
 	reqCall := &callbackstruct.CallbackJoinGroupReq{
 		GroupID:    req.GroupID,
-		GroupType:  string(group.GroupType),
+		GroupType:  strconv.Itoa(int(group.GroupType)),
 		ApplyID:    req.InviterUserID,
 		ReqMessage: req.ReqMessage,
 		Ex:         req.Ex,
@@ -965,6 +1008,7 @@ func (g *groupServer) JoinGroup(ctx context.Context, req *pbgroup.JoinGroupReq) 
 			RoleLevel:      constant.GroupOrdinaryUsers,
 			OperatorUserID: mcontext.GetOpUserID(ctx),
 			InviterUserID:  req.InviterUserID,
+			JoinSource:     req.JoinSource,
 			JoinTime:       time.Now(),
 			MuteEndTime:    time.UnixMilli(0),
 		}
@@ -977,12 +1021,10 @@ func (g *groupServer) JoinGroup(ctx context.Context, req *pbgroup.JoinGroupReq) 
 			return nil, err
 		}
 
-		if err = g.notification.MemberEnterNotification(ctx, req.GroupID, req.InviterUserID); err != nil {
+		if err := g.prepareMemberConversations(ctx, req.GroupID, []string{req.InviterUserID}); err != nil {
 			return nil, err
 		}
-		if err := g.setMemberJoinSeq(ctx, req.GroupID, []string{req.InviterUserID}); err != nil {
-			return nil, err
-		}
+		g.notification.MemberEnterNotification(ctx, req.GroupID, req.InviterUserID)
 		g.webhookAfterJoinGroup(ctx, &g.config.WebhooksConfig.AfterJoinGroup, req)
 
 		return &pbgroup.JoinGroupResp{}, nil
@@ -1022,14 +1064,10 @@ func (g *groupServer) QuitGroup(ctx context.Context, req *pbgroup.QuitGroupReq) 
 	if err := g.PopulateGroupMember(ctx, member); err != nil {
 		return nil, err
 	}
-	err = g.db.DeleteGroupMember(ctx, req.GroupID, []string{req.UserID})
-	if err != nil {
+	if err := g.removeMembers(ctx, req.GroupID, []string{req.UserID}); err != nil {
 		return nil, err
 	}
 	g.notification.MemberQuitNotification(ctx, g.groupMemberDB2PB(member, 0))
-	if err := g.deleteMemberAndSetConversationSeq(ctx, req.GroupID, []string{req.UserID}); err != nil {
-		return nil, err
-	}
 	g.webhookAfterQuitGroup(ctx, &g.config.WebhooksConfig.AfterQuitGroup, req)
 
 	return &pbgroup.QuitGroupResp{}, nil
@@ -1047,6 +1085,67 @@ func (g *groupServer) deleteMemberAndSetConversationSeq(ctx context.Context, gro
 func (g *groupServer) setMemberJoinSeq(ctx context.Context, groupID string, userIDs []string) error {
 	conversationID := msgprocessor.GetConversationIDBySessionType(constant.ReadGroupChatType, groupID)
 	return g.conversationClient.SetConversationMaxSeq(ctx, conversationID, userIDs, 0)
+}
+
+// undoContext returns a context for undoing a failed change, it also works when the request was cancelled.
+func undoContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+}
+
+// removeMembers stores the last seq the members may read before it removes them. If a step fails they are still members, so
+// the request can be repeated, and nobody can read messages sent after he left.
+func (g *groupServer) removeMembers(ctx context.Context, groupID string, userIDs []string) error {
+	err := g.deleteMemberAndSetConversationSeq(ctx, groupID, userIDs)
+	if err == nil {
+		err = g.db.DeleteGroupMember(ctx, groupID, userIDs)
+	}
+	if err != nil {
+		undoCtx, cancel := undoContext(ctx)
+		defer cancel()
+		if err := g.setMemberJoinSeq(undoCtx, groupID, userIDs); err != nil {
+			log.ZError(ctx, "reset max seq of members failed", err, "groupID", groupID, "userIDs", userIDs)
+		}
+	}
+	return err
+}
+
+// prepareMemberConversations gives new members their conversation. If it fails they are removed again, because joining a
+// second time would be rejected and they would stay in the group without the conversation.
+func (g *groupServer) prepareMemberConversations(ctx context.Context, groupID string, userIDs []string) error {
+	if !g.config.RpcConfig.EnableHistoryForNewMembers {
+		conversationID := msgprocessor.GetConversationIDBySessionType(constant.ReadGroupChatType, groupID)
+		maxSeq, err := g.msgClient.GetConversationMaxSeq(ctx, conversationID)
+		if err == nil {
+			err = g.msgClient.SetUserConversationsMinSeq(ctx, conversationID, userIDs, maxSeq+1)
+		}
+		if err != nil {
+			// The max seq is unchanged. It must not be raised here, the history is not hidden from a former member yet.
+			g.undoJoin(ctx, groupID, userIDs, false)
+			return err
+		}
+	}
+	err := g.conversationClient.CreateGroupChatConversations(ctx, groupID, userIDs)
+	if err == nil {
+		err = g.setMemberJoinSeq(ctx, groupID, userIDs)
+	}
+	if err != nil {
+		g.undoJoin(ctx, groupID, userIDs, true)
+	}
+	return err
+}
+
+func (g *groupServer) undoJoin(ctx context.Context, groupID string, userIDs []string, limitSeq bool) {
+	undoCtx, cancel := undoContext(ctx)
+	defer cancel()
+	if err := g.db.DeleteGroupMember(undoCtx, groupID, userIDs); err != nil {
+		log.ZError(ctx, "remove members after failed join", err, "groupID", groupID, "userIDs", userIDs)
+		return
+	}
+	if limitSeq {
+		if err := g.deleteMemberAndSetConversationSeq(undoCtx, groupID, userIDs); err != nil {
+			log.ZError(ctx, "set max seq after failed join", err, "groupID", groupID, "userIDs", userIDs)
+		}
+	}
 }
 
 func (g *groupServer) SetGroupInfo(ctx context.Context, req *pbgroup.SetGroupInfoReq) (*pbgroup.SetGroupInfoResp, error) {
@@ -1192,12 +1291,12 @@ func (g *groupServer) SetGroupInfoEx(ctx context.Context, req *pbgroup.SetGroupI
 	}
 
 	updatedData, normalFlag, groupNameFlag, notificationFlag, err := UpdateGroupInfoExMap(ctx, req)
-	if len(updatedData) == 0 {
-		return &pbgroup.SetGroupInfoExResp{}, nil
-	}
-
 	if err != nil {
 		return nil, err
+	}
+
+	if len(updatedData) == 0 {
+		return &pbgroup.SetGroupInfoExResp{}, nil
 	}
 
 	if err := g.db.UpdateGroup(ctx, group.GroupID, updatedData); err != nil {
@@ -1353,6 +1452,10 @@ func (g *groupServer) GetGroups(ctx context.Context, req *pbgroup.GetGroupsReq) 
 		return nil, err
 	}
 
+	if err := g.PopulateGroupMember(ctx, ownerMembers...); err != nil {
+		return nil, err
+	}
+
 	ownerMemberMap := datautil.SliceToMap(ownerMembers, func(e *model.GroupMember) string {
 		return e.GroupID
 	})
@@ -1467,14 +1570,19 @@ func (g *groupServer) DismissGroup(ctx context.Context, req *pbgroup.DismissGrou
 	if !req.DeleteMember && group.Status == constant.GroupStatusDismissed {
 		return nil, servererrs.ErrDismissedAlready.WrapMsg("group status is dismissed")
 	}
+	// Read before the change, it may delete the members and can't be repeated.
+	membersID, err := g.db.FindGroupMemberUserID(ctx, group.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	num, err := g.db.FindGroupMemberNum(ctx, req.GroupID)
+	if err != nil {
+		return nil, err
+	}
 	if err := g.db.DismissGroup(ctx, req.GroupID, req.DeleteMember); err != nil {
 		return nil, err
 	}
 	if !req.DeleteMember {
-		num, err := g.db.FindGroupMemberNum(ctx, req.GroupID)
-		if err != nil {
-			return nil, err
-		}
 		group.Status = constant.GroupStatusDismissed
 		tips := &sdkws.GroupDismissedTips{
 			Group:  g.groupDB2PB(group, owner.UserID, num),
@@ -1485,15 +1593,11 @@ func (g *groupServer) DismissGroup(ctx context.Context, req *pbgroup.DismissGrou
 		}
 		g.notification.GroupDismissedNotification(ctx, tips, req.SendMessage)
 	}
-	membersID, err := g.db.FindGroupMemberUserID(ctx, group.GroupID)
-	if err != nil {
-		return nil, err
-	}
 	cbReq := &callbackstruct.CallbackDisMissGroupReq{
 		GroupID:   req.GroupID,
 		OwnerID:   owner.UserID,
 		MembersID: membersID,
-		GroupType: string(group.GroupType),
+		GroupType: strconv.Itoa(int(group.GroupType)),
 	}
 
 	g.webhookAfterDismissGroup(ctx, &g.config.WebhooksConfig.AfterDismissGroup, cbReq)
@@ -1714,6 +1818,16 @@ func (g *groupServer) SetGroupMemberInfo(ctx context.Context, req *pbgroup.SetGr
 			}
 		default:
 			return nil, errs.ErrArgs.WrapMsg("user not in group")
+		}
+		for _, dbMember := range dbMembers {
+			if dbMember.RoleLevel != constant.GroupOwner {
+				continue
+			}
+			for _, member := range members {
+				if member.UserID == dbMember.UserID && member.RoleLevel != nil {
+					return nil, errs.ErrArgs.WrapMsg("can not change the role level of the group owner, transfer the group instead")
+				}
+			}
 		}
 	}
 

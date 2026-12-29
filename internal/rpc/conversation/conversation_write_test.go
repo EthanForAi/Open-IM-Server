@@ -18,6 +18,7 @@ import (
 	"github.com/openimsdk/protocol/sdkws"
 	"github.com/openimsdk/protocol/wrapperspb"
 	"github.com/openimsdk/tools/errs"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 func convAdmin() context.Context { return convAs("imAdmin") }
@@ -149,15 +150,16 @@ func TestSetConversations_ChecksTheWriteGroup(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. GetGroupInfo reports an unknown group as RecordNotFound (1004) and never as nil, so the
-// branch which returns GroupIDNotFound (1201) cannot be reached. The caller must get GroupIDNotFound.
-func TestKnownIssue_SetConversationsReportsUnknownGroupAsRecordNotFound(t *testing.T) {
+func TestSetConversations_UnknownGroup(t *testing.T) {
 	h := newConvHarness(t, nil)
-	_, err := h.SetConversations(convAdmin(), &pbconversation.SetConversationsReq{UserIDs: []string{"alice"}, Conversation: &pbconversation.ConversationReq{
+	req := &pbconversation.SetConversationsReq{UserIDs: []string{"alice"}, Conversation: &pbconversation.ConversationReq{
 		ConversationID: "g_g1", ConversationType: constant.WriteGroupChatType, GroupID: "g1", IsPinned: wrapperspb.Bool(true),
-	}})
-	require.True(t, errs.ErrRecordNotFound.Is(err), "got %v", err)
-	require.False(t, servererrs.ErrGroupIDNotFound.Is(err))
+	}}
+	_, err := h.SetConversations(convAdmin(), req)
+	require.True(t, servererrs.ErrGroupIDNotFound.Is(err), "got %v", err)
+	h.fail["GetGroupsInfo"] = errConvStub
+	_, err = h.SetConversations(convAdmin(), req)
+	require.ErrorIs(t, err, errConvStub)
 	require.Empty(t, h.db.upserts)
 }
 
@@ -199,27 +201,40 @@ func TestSetConversations_PrivateChatFailureIsNotAnnounced(t *testing.T) {
 	require.Empty(t, h.sentTips())
 }
 
-// KNOWN ISSUE, current behavior. The conversation which private chat creates for a peer without one has no creation time:
-// SetConversations sets it and then overwrites the whole value. It must be the current time, which also sorts the list.
-func TestKnownIssue_PrivateChatConversationHasNoCreateTime(t *testing.T) {
+// The conversations which SetConversations creates are sorted by this time until they have a message.
+func TestSetConversations_CreatedConversationHasCreateTime(t *testing.T) {
 	h := newConvHarness(t, nil)
-	_, err := h.SetConversations(convAs("alice"), convSet([]string{"alice"}, func(r *pbconversation.ConversationReq) { r.IsPrivateChat = wrapperspb.Bool(true) }))
+	_, err := h.SetConversations(convAs("alice"), convSet([]string{"alice"}, func(r *pbconversation.ConversationReq) {
+		r.IsPrivateChat, r.IsPinned = wrapperspb.Bool(true), wrapperspb.Bool(true)
+	}))
 	require.NoError(t, err)
 	require.Len(t, h.db.private, 1)
-	require.True(t, h.db.private[0].CreateTime.IsZero())
+	require.WithinDuration(t, time.Now(), h.db.private[0].CreateTime, time.Minute)
+	require.Len(t, h.db.upserts, 1)
+	require.WithinDuration(t, time.Now(), h.db.upserts[0].conversation.CreateTime, time.Minute)
 }
 
-// KNOWN ISSUE, current behavior. Conversation.Check limits RecvMsgOpt to 0..2, but the request which clients really use
-// has no such check, so any value is stored. These values must be rejected with ErrArgs.
-func TestKnownIssue_SetConversationsStoresInvalidValues(t *testing.T) {
+func TestSetConversations_RejectsInvalidValues(t *testing.T) {
+	for name, change := range map[string]func(*pbconversation.ConversationReq){
+		"receive option too high": func(r *pbconversation.ConversationReq) { r.RecvMsgOpt = wrapperspb.Int32(3) },
+		"receive option negative": func(r *pbconversation.ConversationReq) { r.RecvMsgOpt = wrapperspb.Int32(-1) },
+		"burn duration":           func(r *pbconversation.ConversationReq) { r.BurnDuration = wrapperspb.Int32(-1) },
+		"message destruct time":   func(r *pbconversation.ConversationReq) { r.MsgDestructTime = wrapperspb.Int64(-1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newConvHarness(t, nil)
+			_, err := h.SetConversations(convAs("alice"), convSet([]string{"alice"}, change))
+			require.True(t, errs.ErrArgs.Is(err), "got %v", err)
+			require.Empty(t, h.db.upserts)
+			require.Empty(t, h.sentTips())
+		})
+	}
 	h := newConvHarness(t, nil)
-	req := convSet([]string{"alice"}, func(r *pbconversation.ConversationReq) {
-		r.RecvMsgOpt, r.BurnDuration, r.MsgDestructTime = wrapperspb.Int32(99), wrapperspb.Int32(-1), wrapperspb.Int64(-1)
-	})
-	require.NoError(t, req.Check())
-	_, err := h.SetConversations(convAs("alice"), req)
+	_, err := h.SetConversations(convAs("alice"), convSet([]string{"alice"}, func(r *pbconversation.ConversationReq) {
+		r.RecvMsgOpt, r.BurnDuration, r.MsgDestructTime = wrapperspb.Int32(0), wrapperspb.Int32(0), wrapperspb.Int64(0)
+	}))
 	require.NoError(t, err)
-	require.Equal(t, map[string]any{"recv_msg_opt": int32(99), "burn_duration": int32(-1), "msg_destruct_time": int64(-1)}, h.db.upserts[0].fields)
+	require.Len(t, h.db.upserts, 1)
 }
 
 // ---- SetConversation (deprecated) ----
@@ -248,20 +263,19 @@ func TestSetConversation(t *testing.T) {
 	require.Empty(t, h.sentTips())
 }
 
-// KNOWN ISSUE, current behavior. The permission check looks at UserID, which is the peer, and not at OwnerUserID. So a
-// user can overwrite the conversation of the peer but not the own one. It must be the other way round.
-func TestKnownIssue_SetConversationChecksPeerInsteadOfOwner(t *testing.T) {
+func TestSetConversation_OnlyTheOwner(t *testing.T) {
 	h := newConvHarness(t, nil)
 	_, err := h.SetConversation(convAs("mallory"), &pbconversation.SetConversationReq{Conversation: &pbconversation.Conversation{
 		OwnerUserID: "alice", ConversationID: "si_alice_mallory", ConversationType: constant.SingleChatType, UserID: "mallory", RecvMsgOpt: 1,
 	}})
-	require.NoError(t, err)
-	require.Len(t, h.db.replaced["alice"], 1)
+	require.True(t, errs.ErrNoPermission.Is(err), "got %v", err)
+	require.Empty(t, h.db.replaced)
 
 	_, err = h.SetConversation(convAs("alice"), &pbconversation.SetConversationReq{Conversation: &pbconversation.Conversation{
 		OwnerUserID: "alice", ConversationID: "si_alice_bob", ConversationType: constant.SingleChatType, UserID: "bob",
 	}})
-	require.True(t, errs.ErrNoPermission.Is(err), "got %v", err)
+	require.NoError(t, err)
+	require.Len(t, h.db.replaced["alice"], 1)
 }
 
 // ---- UpdateConversation, UpdateConversationsByUser ----
@@ -379,54 +393,82 @@ func TestCreateSingleChatConversations_WebhookRejects(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The callback for the receiver is sent with the conversation of the sender, and its answer
-// is applied to that one. The second call must describe bob's conversation, and pinning it must pin what bob gets.
-func TestKnownIssue_ReceiverCreationWebhookUsesSenderConversation(t *testing.T) {
-	calls := 0
-	h := newConvHarness(t, func(string, map[string]any) string {
-		if calls++; calls == 2 {
-			return `{"isPinned":true}`
+// Each side has its own callback, and the answer changes only that side.
+func TestCreateSingleChatConversations_WebhookPerSide(t *testing.T) {
+	for _, pinned := range []string{"alice", "bob"} {
+		h := newConvHarness(t, func(_ string, body map[string]any) string {
+			if body["ownerUserId"] == pinned {
+				return `{"isPinned":true}`
+			}
+			return convAllow
+		})
+		h.config.WebhooksConfig.BeforeCreateSingleChatConversations = config.BeforeConfig{Enable: true, Timeout: 5}
+		_, err := h.CreateSingleChatConversations(context.Background(), convSingle(constant.SingleChatType))
+		require.NoError(t, err)
+		var asked [][2]any
+		for _, body := range h.sentHooks(callbackstruct.CallbackBeforeCreateSingleChatConversationsCommand) {
+			asked = append(asked, [2]any{body["ownerUserId"], body["userId"]})
 		}
-		return convAllow
-	})
-	h.config.WebhooksConfig.BeforeCreateSingleChatConversations = config.BeforeConfig{Enable: true, Timeout: 5}
-	_, err := h.CreateSingleChatConversations(context.Background(), convSingle(constant.SingleChatType))
-	require.NoError(t, err)
-	hooks := h.sentHooks(callbackstruct.CallbackBeforeCreateSingleChatConversationsCommand)
-	require.Len(t, hooks, 2)
-	require.Equal(t, "alice", hooks[0]["ownerUserId"])
-	require.Equal(t, "alice", hooks[1]["ownerUserId"])
-	require.Equal(t, "bob", h.db.created[1].OwnerUserID)
-	require.False(t, h.db.created[1].IsPinned)
+		require.Equal(t, [][2]any{{"alice", "bob"}, {"bob", "alice"}}, asked)
+		require.Len(t, h.db.created, 2)
+		for _, c := range h.db.created {
+			require.Equal(t, c.OwnerUserID == pinned, c.IsPinned)
+		}
+	}
 }
 
-// KNOWN ISSUE, current behavior. The conversation of the sender is created before the callback for the receiver is asked,
-// so a rejection leaves only one side. Either both sides must exist or none.
-func TestKnownIssue_RejectedReceiverLeavesHalfASingleChat(t *testing.T) {
-	calls := 0
-	h := newConvHarness(t, func(string, map[string]any) string {
-		if calls++; calls == 2 {
-			return `{"actionCode":0,"errCode":5001,"nextCode":1}`
-		}
-		return convAllow
-	})
-	h.config.WebhooksConfig.BeforeCreateSingleChatConversations = config.BeforeConfig{Enable: true, Timeout: 5}
-	_, err := h.CreateSingleChatConversations(context.Background(), convSingle(constant.SingleChatType))
-	require.Error(t, err)
-	require.Len(t, h.db.created, 1)
-	require.Equal(t, "alice", h.db.created[0].OwnerUserID)
+func TestCreateSingleChatConversations_RejectedSideCreatesNothing(t *testing.T) {
+	for _, rejected := range []string{"alice", "bob"} {
+		h := newConvHarness(t, func(_ string, body map[string]any) string {
+			if body["ownerUserId"] == rejected {
+				return `{"actionCode":0,"errCode":5001,"nextCode":1}`
+			}
+			return convAllow
+		})
+		h.config.WebhooksConfig.BeforeCreateSingleChatConversations = config.BeforeConfig{Enable: true, Timeout: 5}
+		_, err := h.CreateSingleChatConversations(context.Background(), convSingle(constant.SingleChatType))
+		require.Error(t, err)
+		require.Empty(t, h.db.created)
+	}
 }
 
-// KNOWN ISSUE, current behavior. A failed write is only logged: the caller sees success and the "after create" callback
-// reports a conversation which does not exist. CreateGroupChatConversations returns the error, this must do the same.
-func TestKnownIssue_SingleChatCreationHidesDatabaseFailure(t *testing.T) {
-	h := newConvHarness(t, nil)
-	h.config.WebhooksConfig.AfterCreateSingleChatConversations = config.AfterConfig{Enable: true, Timeout: 5}
-	h.fail["CreateConversation"] = errConvStub
-	_, err := h.CreateSingleChatConversations(context.Background(), convSingle(constant.SingleChatType))
-	require.NoError(t, err)
-	require.Empty(t, h.db.created)
-	require.Len(t, h.sentHooks(callbackstruct.CallbackAfterCreateSingleChatConversationsCommand), 2)
+func TestCreateSingleChatConversations_DatabaseFailure(t *testing.T) {
+	duplicate := errs.WrapMsg(mongo.WriteException{WriteErrors: mongo.WriteErrors{{Code: 11000}}}, "exists")
+	for _, tt := range []struct {
+		name  string
+		kind  int32
+		err   error
+		owner string // whose conversation can't be created, empty for all
+		want  error
+		after []string
+	}{
+		{"both sides", constant.SingleChatType, errConvStub, "", errConvStub, nil},
+		{"sender", constant.SingleChatType, errConvStub, "alice", errConvStub, []string{"bob"}},
+		{"receiver", constant.SingleChatType, errConvStub, "bob", errConvStub, []string{"alice"}},
+		{"notification", constant.NotificationChatType, errConvStub, "", errConvStub, nil},
+		{"sender has it already", constant.SingleChatType, duplicate, "alice", nil, []string{"bob"}},
+		{"both have it already", constant.SingleChatType, duplicate, "", nil, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newConvHarness(t, nil)
+			h.config.WebhooksConfig.AfterCreateSingleChatConversations = config.AfterConfig{Enable: true, Timeout: 5}
+			h.fail["CreateConversation "+tt.owner] = tt.err
+			if tt.owner == "" {
+				h.fail["CreateConversation"] = tt.err
+			}
+			_, err := h.CreateSingleChatConversations(context.Background(), convSingle(tt.kind))
+			require.ErrorIs(t, err, tt.want)
+			var created, after []string
+			for _, c := range h.db.created {
+				created = append(created, c.OwnerUserID)
+			}
+			for _, body := range h.sentHooks(callbackstruct.CallbackAfterCreateSingleChatConversationsCommand) {
+				after = append(after, body["ownerUserId"].(string))
+			}
+			require.Equal(t, tt.after, created)
+			require.Equal(t, tt.after, after)
+		})
+	}
 }
 
 func TestCreateGroupChatConversations(t *testing.T) {
@@ -631,15 +673,13 @@ func TestDeleteConversations(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. A negative number of days moves the limit into the future, so every conversation with a
-// message is deleted. It must be rejected with ErrArgs.
-func TestKnownIssue_DeleteConversationsAcceptsNegativeDays(t *testing.T) {
+func TestDeleteConversations_RejectsNegativeDays(t *testing.T) {
 	h := newConvHarness(t, nil)
 	h.own("alice", &model.Conversation{ConversationID: "active"})
 	h.msgs.latest = map[string]*sdkws.MsgData{"active": {SendTime: time.Now().UnixMilli()}}
 	_, err := h.DeleteConversations(convAs("alice"), &pbconversation.DeleteConversationsReq{OwnerUserID: "alice", NeedDeleteTime: -1})
-	require.NoError(t, err)
-	require.Equal(t, []string{"active"}, h.db.deleted["alice"])
+	require.True(t, errs.ErrArgs.Is(err), "got %v", err)
+	require.Empty(t, h.db.deleted)
 }
 
 // ---- notifications ----

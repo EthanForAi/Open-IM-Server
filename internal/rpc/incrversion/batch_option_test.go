@@ -138,32 +138,51 @@ func TestBatchOption_ReturnsErrors(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. With a cache, equalIDs compares the version id of the client with itself instead of
-// with the cached one. A client whose version was replaced, but has the same number, is told that nothing changed and
-// keeps wrong data. It should get a full sync. Option does this right, and nothing uses BatchOption yet.
-func TestKnownIssue_BatchOptionMissesReplacedVersion(t *testing.T) {
-	opt := newBatch(nil, &[]batchQuery{})
-	opt.CacheMaxVersions = func(context.Context, []string) (map[string]*model.VersionLog, error) {
-		return map[string]*model.VersionLog{"k1": {ID: idB, Version: 3}}, nil
+// A client whose version was replaced gets a full sync, even if the number is the same or smaller.
+func TestBatchOption_ReplacedVersionNeedsFullSync(t *testing.T) {
+	for _, version := range []uint{3, 9} {
+		var queries []batchQuery
+		opt := newBatch(nil, &queries)
+		opt.CacheMaxVersions = func(context.Context, []string) (map[string]*model.VersionLog, error) {
+			return map[string]*model.VersionLog{"k1": {ID: idB, Version: version}}, nil
+		}
+		got, err := opt.Build()
+		require.NoError(t, err)
+		require.True(t, got.Full["k1"])
+		require.Empty(t, queries)
 	}
-	got, err := opt.Build()
-	require.NoError(t, err)
-	require.False(t, got.Full["k1"]) // should be true
 }
 
-// KNOWN ISSUE, current behavior. A key that is missing in the cache panics. It should be an error or a full sync.
-func TestKnownIssue_BatchOptionPanicsWithoutCacheEntry(t *testing.T) {
-	opt := newBatch(nil, &[]batchQuery{})
-	opt.CacheMaxVersions = func(context.Context, []string) (map[string]*model.VersionLog, error) {
+func TestBatchOption_MissingVersionLogIsAnError(t *testing.T) {
+	none := func(context.Context, []string) (map[string]*model.VersionLog, error) {
 		return map[string]*model.VersionLog{}, nil
 	}
-	require.Panics(t, func() { _, _ = opt.Build() })
+	newer := func(context.Context, []string) (map[string]*model.VersionLog, error) {
+		return map[string]*model.VersionLog{"k1": {ID: idA, Version: 5}}, nil
+	}
+	for name, cache := range map[string]func(context.Context, []string) (map[string]*model.VersionLog, error){
+		"not in the cache": none, "not in the database": newer, "without a cache": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			opt := newBatch(nil, &[]batchQuery{})
+			opt.CacheMaxVersions = cache
+			_, err := opt.Build()
+			require.True(t, errs.ErrInternalServer.Is(err), "%v", err)
+		})
+	}
 }
 
-// KNOWN ISSUE, current behavior. The three lists of a request must have the same length, but a shorter one panics
-// instead of being reported like the other wrong settings.
-func TestKnownIssue_BatchOptionPanicsOnDifferentLengths(t *testing.T) {
-	opt := newBatch(nil, &[]batchQuery{})
-	opt.VersionNumbers = nil
-	require.Panics(t, func() { _, _ = opt.Build() })
+func TestBatchOption_DifferentLengthsAreAnError(t *testing.T) {
+	for name, change := range map[string]func(o *BatchOption[string, batchResult]){
+		"no numbers":    func(o *BatchOption[string, batchResult]) { o.VersionNumbers = nil },
+		"no ids":        func(o *BatchOption[string, batchResult]) { o.VersionIDs = nil },
+		"too many keys": func(o *BatchOption[string, batchResult]) { o.TargetKeys = []string{"k1", "k2"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			opt := newBatch(nil, &[]batchQuery{})
+			change(opt)
+			_, err := opt.Build()
+			require.True(t, errs.ErrInternalServer.Is(err), "%v", err)
+		})
+	}
 }

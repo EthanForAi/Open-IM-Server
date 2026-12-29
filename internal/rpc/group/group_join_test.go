@@ -1,6 +1,7 @@
 package group
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -8,9 +9,11 @@ import (
 	"github.com/openimsdk/protocol/constant"
 	pbgroup "github.com/openimsdk/protocol/group"
 	"github.com/openimsdk/protocol/sdkws"
+	"github.com/openimsdk/protocol/wrapperspb"
 	"github.com/openimsdk/tools/errs"
 	"github.com/stretchr/testify/require"
 
+	"github.com/openimsdk/open-im-server/v3/pkg/callbackstruct"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/model"
 )
 
@@ -139,31 +142,85 @@ func TestGenGroupID_SkipsUsedIDs(t *testing.T) {
 	require.Equal(t, 3, e.db.calls["TakeGroup"])
 }
 
-// KNOWN ISSUE, current behavior. An app administrator who creates a group for others is counted as a member although
-// he does not join, so the count is one too high in the response, in the notification and in the webhook.
-func TestKnownIssue_CreateGroupByAppAdminCountsTheAdmin(t *testing.T) {
+// An app administrator who creates a group for others does not join, so he is not counted and not in the webhook.
+func TestCreateGroup_ByAppAdminDoesNotCountTheAdmin(t *testing.T) {
 	e := newGroupEnv(t)
+	hooks := e.useWebhooks(nil)
+	e.cfg.WebhooksConfig.AfterCreateGroup = envAfter
 	resp, err := e.s.CreateGroup(asUser(envAdmin), envCreateReq())
 	require.NoError(t, err)
 	require.Len(t, e.db.userIDs("new"), 3)
-	require.EqualValues(t, 4, resp.GroupInfo.MemberCount) // should be 3
+	require.EqualValues(t, 3, resp.GroupInfo.MemberCount)
 	var tips sdkws.GroupCreatedTips
 	e.notice(constant.GroupCreatedNotification, &tips)
-	require.EqualValues(t, 4, tips.Group.MemberCount)
+	require.EqualValues(t, 3, tips.Group.MemberCount)
 	require.Len(t, tips.MemberList, 3)
+	require.Equal(t, envAdmin, tips.OpUser.UserID)
+	req := hooks.received(t, callbackstruct.CallbackAfterCreateGroupCommand)[0]
+	require.EqualValues(t, 3, req["memberCount"])
+	require.Len(t, req["initMemberList"], 3)
 }
 
-// KNOWN ISSUE, current behavior. The member list of the "group created" notification stops at the operator. The owner
-// is always first, so when he creates the group himself the list only has him. It should have all members.
-func TestKnownIssue_GroupCreatedTipsOnlyListTheOwner(t *testing.T) {
+func TestCreateGroup_NotificationListsAllMembers(t *testing.T) {
 	e := newGroupEnv(t)
 	_, err := e.s.CreateGroup(asUser("stranger1"), envCreateReq())
 	require.NoError(t, err)
 	var tips sdkws.GroupCreatedTips
 	e.notice(constant.GroupCreatedNotification, &tips)
 	require.EqualValues(t, 3, tips.Group.MemberCount)
-	require.Len(t, tips.MemberList, 1)
-	require.Equal(t, "stranger1", tips.MemberList[0].UserID)
+	require.Equal(t, "stranger1", tips.OpUser.UserID)
+	require.Equal(t, []string{"stranger1", "stranger2", "member1"}, envMemberIDs(tips.MemberList))
+	require.Equal(t, "nick-member1", tips.MemberList[2].Nickname)
+}
+
+// The SDK puts the conversation id, which contains the group id, into SQL statements.
+func TestCreateGroup_ChosenGroupID(t *testing.T) {
+	for _, id := range []string{"g'1", `g"1`, "g`1", "g;1", `g\1`, "g 1", " g1", "g1 ", "g\t1", "g\n1", "g\r1", "g\v1", "g\x001", "g\x1b1", "g\x7f1",
+		"g\u00851", "g\u00a01", "g\u20281", "g\u30001", " ", `x" (a); DELETE FROM local_friends; --`} {
+		t.Run(fmt.Sprintf("rejects %q", id), func(t *testing.T) {
+			e := newGroupEnv(t)
+			req := envCreateReq()
+			req.GroupInfo.GroupID = id
+			_, err := e.s.CreateGroup(asUser("stranger1"), req)
+			requireEnvCode(t, codeArgs, err)
+			require.Nil(t, e.db.group(id))
+			e.requireUntouched()
+		})
+	}
+	for _, id := range []string{"1", "1234567890", "Team-A_1.x@corp#2:3", "\u7fa4\u7ec4\u4e00", "\u00e9quipe", "\U0001f600", "b7f1c0de-0000-4000-8000-0123456789ab", "a/b+c="} {
+		t.Run(fmt.Sprintf("accepts %q", id), func(t *testing.T) {
+			e := newGroupEnv(t)
+			req := envCreateReq()
+			req.GroupInfo.GroupID = id
+			resp, err := e.s.CreateGroup(asUser("stranger1"), req)
+			require.NoError(t, err)
+			require.Equal(t, id, resp.GroupInfo.GroupID)
+			require.Len(t, e.db.userIDs(id), 3)
+		})
+	}
+}
+
+func TestCreateGroup_GroupIDFromWebhookIsCheckedToo(t *testing.T) {
+	e := newGroupEnv(t)
+	e.useWebhooks(map[string]string{callbackstruct.CallbackBeforeCreateGroupCommand: `{"groupID":"g 1"}`})
+	e.cfg.WebhooksConfig.BeforeCreateGroup = envBefore
+	requireEnvCode(t, codeArgs, envCreate(e))
+	e.requireUntouched()
+}
+
+// Groups which got such an id before it was forbidden can be used as before.
+func TestGroupWithForbiddenIDStillWorks(t *testing.T) {
+	const id = "it's; mine"
+	e := newGroupEnv(t)
+	e.addGroup(id, map[string]int32{"owner": constant.GroupOwner, "member1": constant.GroupOrdinaryUsers})
+	_, err := e.s.InviteUserToGroup(asUser("owner"), &pbgroup.InviteUserToGroupReq{GroupID: id, InvitedUserIDs: []string{"stranger1"}})
+	require.NoError(t, err)
+	_, err = e.s.SetGroupInfoEx(asUser("owner"), &pbgroup.SetGroupInfoExReq{GroupID: id, GroupName: wrapperspb.String("renamed")})
+	require.NoError(t, err)
+	require.Equal(t, "renamed", e.db.group(id).GroupName)
+	_, err = e.s.QuitGroup(asUser("member1"), &pbgroup.QuitGroupReq{GroupID: id})
+	require.NoError(t, err)
+	require.Equal(t, []string{"owner", "stranger1"}, e.db.userIDs(id))
 }
 
 func TestInviteUserToGroup_JoinsDirectly(t *testing.T) {
@@ -334,41 +391,44 @@ func TestInviteUserToGroup_DependencyFails(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. When a later batch fails, the earlier batches stay in the group while the caller gets
-// an error, their max seq is not reset, and the same request can never succeed again because they are members now.
-// All users should be added, or none.
-func TestKnownIssue_InviteKeepsFirstBatchWhenALaterOneFails(t *testing.T) {
+// All users are added, or none, however many they are.
+func TestInviteUserToGroup_AddsAllOrNone(t *testing.T) {
 	e := newGroupEnv(t)
 	ids := envManyUsers(e, 51)
-	e.db.fail["CreateGroup"] = errEnvDown
-	e.db.failAt["CreateGroup"] = 2
-	req := &pbgroup.InviteUserToGroupReq{GroupID: envGroup, InvitedUserIDs: ids}
-	_, err := e.s.InviteUserToGroup(asUser("owner"), req)
-	require.ErrorIs(t, err, errEnvDown)
-	require.Len(t, e.db.userIDs(envGroup), 55)
-	require.Empty(t, e.conv.maxSeqs)
-
-	_, err = e.s.InviteUserToGroup(asUser("owner"), req)
+	req := &pbgroup.InviteUserToGroupReq{GroupID: envGroup, InvitedUserIDs: append(ids, "member1")}
+	_, err := e.s.InviteUserToGroup(asUser("owner"), req) // the last one is a member already
 	requireEnvCode(t, codeDuplicateKey, err)
-	require.Nil(t, e.db.member(envGroup, ids[50]))
+	require.Len(t, e.db.userIDs(envGroup), 5)
+	e.requireUntouched()
+
+	req.InvitedUserIDs = ids
+	_, err = e.s.InviteUserToGroup(asUser("owner"), req)
+	require.NoError(t, err)
+	require.Len(t, e.db.userIDs(envGroup), 56)
+	require.Equal(t, []string{"CreateGroup"}, e.db.writes)
 }
 
-// KNOWN ISSUE, current behavior. If the conversations of the invited users can not be created, the invitation reports
-// success although nobody was notified and the users have no conversation. The error should be returned.
-func TestKnownIssue_InviteHidesConversationFailure(t *testing.T) {
-	for name, breakIt := range map[string]func(e *groupEnv){
-		"conversation service": func(e *groupEnv) { e.conv.createErr = errEnvDown },
-		"max seq":              func(e *groupEnv) { e.msg.maxSeqErr = errEnvDown },
-		"min seq":              func(e *groupEnv) { e.msg.minSeqErr = errEnvDown },
+func TestInviteUserToGroup_ConversationFailureUndoesTheInvitation(t *testing.T) {
+	for name, breakIt := range map[string]func(e *groupEnv, err error){
+		"conversation service": func(e *groupEnv, err error) { e.conv.createErr = err },
+		"current seq":          func(e *groupEnv, err error) { e.msg.maxSeqErr = err },
+		"min seq":              func(e *groupEnv, err error) { e.msg.minSeqErr = err },
+		"reset max seq":        func(e *groupEnv, err error) { e.conv.maxSeqErr = err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newGroupEnv(t)
-			breakIt(e)
-			_, err := e.s.InviteUserToGroup(asUser("owner"), &pbgroup.InviteUserToGroupReq{GroupID: envGroup, InvitedUserIDs: []string{"stranger1"}})
-			require.NoError(t, err)
-			require.NotNil(t, e.db.member(envGroup, "stranger1"))
-			require.Empty(t, e.conv.created)
+			ids := envManyUsers(e, 51)
+			req := &pbgroup.InviteUserToGroupReq{GroupID: envGroup, InvitedUserIDs: ids}
+			breakIt(e, errEnvDown)
+			_, err := e.s.InviteUserToGroup(asUser("owner"), req)
+			require.ErrorIs(t, err, errEnvDown)
+			require.Len(t, e.db.userIDs(envGroup), 5)
 			require.Empty(t, e.notices())
+			breakIt(e, nil)
+			_, err = e.s.InviteUserToGroup(asUser("owner"), req)
+			require.NoError(t, err)
+			require.Len(t, e.db.userIDs(envGroup), 56)
+			require.Len(t, e.notices(), 2)
 		})
 	}
 }
@@ -518,34 +578,77 @@ func TestKnownIssue_JoinGroupInTheNameOfSomebodyElse(t *testing.T) {
 	})
 }
 
-// KNOWN ISSUE, current behavior. The join source is lost when a user joins without verification, it should be stored
-// as it is for a user who applies first.
-func TestKnownIssue_DirectJoinLosesJoinSource(t *testing.T) {
+func TestJoinGroup_DirectlyKeepsTheJoinSource(t *testing.T) {
 	e := newGroupEnv(t)
 	e.db.group(envGroup).NeedVerification = constant.Directly
 	_, err := e.s.JoinGroup(asUser("stranger1"), envJoinReq())
 	require.NoError(t, err)
-	require.Zero(t, e.db.member(envGroup, "stranger1").JoinSource) // should be JoinByQRCode
+	require.EqualValues(t, constant.JoinByQRCode, e.db.member(envGroup, "stranger1").JoinSource)
 }
 
-// KNOWN ISSUE, current behavior. The member is stored before his conversation is prepared. If that fails he gets an
-// error but is in the group, nobody is told, and trying again is rejected. The join should be complete or not happen.
-func TestKnownIssue_JoinFailureLeavesTheMember(t *testing.T) {
-	for name, breakIt := range map[string]func(e *groupEnv, err error){
-		"create conversation": func(e *groupEnv, err error) { e.conv.createErr = err },
-		"min seq":             func(e *groupEnv, err error) { e.msg.minSeqErr = err },
-		"reset max seq":       func(e *groupEnv, err error) { e.conv.maxSeqErr = err },
-	} {
+// envConversationFailures are the steps which prepare the conversation of a new member.
+var envConversationFailures = map[string]func(e *groupEnv, err error){
+	"create conversation": func(e *groupEnv, err error) { e.conv.createErr = err },
+	"min seq":             func(e *groupEnv, err error) { e.msg.minSeqErr = err },
+	"reset max seq":       func(e *groupEnv, err error) { e.conv.maxSeqErr = err },
+}
+
+func TestJoinGroup_ConversationFailureUndoesTheJoin(t *testing.T) {
+	for name, breakIt := range envConversationFailures {
 		t.Run(name, func(t *testing.T) {
 			e := newGroupEnv(t)
 			e.db.group(envGroup).NeedVerification = constant.Directly
 			breakIt(e, errEnvDown)
 			_, err := e.s.JoinGroup(asUser("stranger1"), envJoinReq())
 			require.ErrorIs(t, err, errEnvDown)
-			require.NotNil(t, e.db.member(envGroup, "stranger1"))
+			require.Nil(t, e.db.member(envGroup, "stranger1"))
+			require.Empty(t, e.notices())
+			switch name {
+			case "create conversation": // it may have been created, he must not read what comes later
+				require.Equal(t, map[string]int64{"stranger1": 100}, e.conv.maxSeqs)
+			case "min seq": // raising the limit would show a former member what was sent while he was away
+				require.Empty(t, e.conv.maxSeqs)
+			}
 			breakIt(e, nil)
 			_, err = e.s.JoinGroup(asUser("stranger1"), envJoinReq())
-			requireEnvCode(t, codeArgs, err)
+			require.NoError(t, err)
+			require.NotNil(t, e.db.member(envGroup, "stranger1"))
+			require.Equal(t, map[string]int64{"stranger1": 0}, e.conv.maxSeqs)
+			require.Equal(t, []int32{constant.MemberEnterNotification}, noticeTypes(e.notices()))
+		})
+	}
+}
+
+// The request that failed may have been cancelled, the member must be removed all the same.
+func TestJoinGroup_UndoesTheJoinAfterCancellation(t *testing.T) {
+	e := newGroupEnv(t)
+	e.db.group(envGroup).NeedVerification = constant.Directly
+	ctx, cancel := context.WithCancel(asUser("stranger1"))
+	e.conv.createErr = errEnvDown
+	e.conv.onCreate = cancel
+	_, err := e.s.JoinGroup(ctx, envJoinReq())
+	require.ErrorIs(t, err, errEnvDown)
+	require.Nil(t, e.db.member(envGroup, "stranger1"))
+	require.Equal(t, map[string]int64{"stranger1": 100}, e.conv.maxSeqs)
+}
+
+func TestGroupApplicationResponse_ConversationFailureCanBeRetried(t *testing.T) {
+	for name, breakIt := range envConversationFailures {
+		t.Run(name, func(t *testing.T) {
+			e := newGroupEnv(t)
+			e.addRequest("stranger1", model.GroupRequest{})
+			req := &pbgroup.GroupApplicationResponseReq{GroupID: envGroup, FromUserID: "stranger1", HandleResult: constant.GroupResponseAgree, HandledMsg: "ok"}
+			breakIt(e, errEnvDown)
+			_, err := e.s.GroupApplicationResponse(asUser("owner"), req)
+			require.ErrorIs(t, err, errEnvDown)
+			require.Nil(t, e.db.member(envGroup, "stranger1"))
+			require.Zero(t, e.db.request(envGroup, "stranger1").HandleResult)
+			require.Empty(t, e.notices())
+			breakIt(e, nil)
+			_, err = e.s.GroupApplicationResponse(asUser("owner"), req)
+			require.NoError(t, err)
+			require.NotNil(t, e.db.member(envGroup, "stranger1"))
+			require.EqualValues(t, constant.GroupResponseAgree, e.db.request(envGroup, "stranger1").HandleResult)
 		})
 	}
 }
@@ -676,20 +779,25 @@ func TestGroupApplicationResponse_DependencyFails(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. Accepting an application adds the user to a dismissed group. Joining, inviting and
-// transferring all answer ErrDismissedAlready, accepting should too.
-func TestKnownIssue_ApplicationAcceptedInDismissedGroup(t *testing.T) {
+// Nobody can be added to a dismissed group, but its open applications can still be refused.
+func TestGroupApplicationResponse_DismissedGroup(t *testing.T) {
 	e := newGroupEnv(t)
 	e.db.group(envGroup).Status = constant.GroupStatusDismissed
 	e.addRequest("stranger1", model.GroupRequest{})
-	_, err := e.s.GroupApplicationResponse(asUser("owner"), &pbgroup.GroupApplicationResponseReq{GroupID: envGroup, FromUserID: "stranger1", HandleResult: 1})
+	req := &pbgroup.GroupApplicationResponseReq{GroupID: envGroup, FromUserID: "stranger1", HandleResult: constant.GroupResponseAgree}
+	_, err := e.s.GroupApplicationResponse(asUser("owner"), req)
+	requireEnvCode(t, codeDismissed, err)
+	require.Nil(t, e.db.member(envGroup, "stranger1"))
+	e.requireUntouched()
+
+	req.HandleResult = constant.GroupResponseRefuse
+	_, err = e.s.GroupApplicationResponse(asUser("owner"), req)
 	require.NoError(t, err)
-	require.NotNil(t, e.db.member(envGroup, "stranger1"))
+	require.EqualValues(t, constant.GroupResponseRefuse, e.db.request(envGroup, "stranger1").HandleResult)
 }
 
-// KNOWN ISSUE, current behavior. The same tips are queued for every receiver and ReceiverAs is overwritten in between,
-// so the owner and the admins are told they are the applicant (0) when the queue is behind. They should get 1.
-func TestKnownIssue_ApplicationAnswerTellsAdminsTheyAreTheApplicant(t *testing.T) {
+// The queue is held until all receivers were queued, each of them still gets his own role.
+func TestGroupApplicationResponse_ReceiversAreToldTheirRole(t *testing.T) {
 	for result, contentType := range map[int32]int32{
 		constant.GroupResponseAgree:  constant.GroupApplicationAcceptedNotification,
 		constant.GroupResponseRefuse: constant.GroupApplicationRejectedNotification,
@@ -699,13 +807,15 @@ func TestKnownIssue_ApplicationAnswerTellsAdminsTheyAreTheApplicant(t *testing.T
 			e.addRequest("stranger1", model.GroupRequest{})
 			_, err := e.s.GroupApplicationResponse(asUser("owner"), &pbgroup.GroupApplicationResponseReq{GroupID: envGroup, FromUserID: "stranger1", HandleResult: result})
 			require.NoError(t, err)
+			got := map[string]int32{}
 			for _, n := range e.notices() {
 				if n.Type == contentType {
 					var tips sdkws.GroupApplicationAcceptedTips
 					n.decode(t, &tips)
-					require.EqualValues(t, applicantReceiver, tips.ReceiverAs, n.RecvID)
+					got[n.RecvID] = tips.ReceiverAs
 				}
 			}
+			require.Equal(t, map[string]int32{"owner": adminReceiver, "admin1": adminReceiver, "admin2": adminReceiver, "stranger1": applicantReceiver}, got)
 		})
 	}
 }

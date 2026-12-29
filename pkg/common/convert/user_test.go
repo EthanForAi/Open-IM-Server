@@ -75,7 +75,6 @@ func TestUserPb2DBMap(t *testing.T) {
 		"nickname":            "TestUser",
 		"face_url":            "http://openim.io/logo.jpg",
 		"ex":                  "Extra Data",
-		"app_manager_level":   int32(1),
 		"global_recv_msg_opt": int32(2),
 	}
 
