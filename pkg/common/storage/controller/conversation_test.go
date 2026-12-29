@@ -263,7 +263,7 @@ func TestSetUserConversations(t *testing.T) {
 		x := newConvFixture("alice/c")
 		require.NoError(t, x.db.SetUserConversations(ctx0, "alice", []*model.Conversation{conv}))
 		require.Equal(t, []string{"Update alice c"}, x.d.writes)
-		require.ElementsMatch(t, []string{"version alice", "notNotify alice", "pinned alice", "groupNotNotify g1", "groupNotNotifyHash g1", "conversation alice c"}, x.cache.deleted)
+		require.ElementsMatch(t, []string{"version alice", "notNotify alice", "pinned alice", "groupNotNotify g1", "groupNotNotifyHash g1", "notReceive c", "conversation alice c"}, x.cache.deleted)
 	})
 	t.Run("new", func(t *testing.T) {
 		x := newConvFixture()
@@ -348,34 +348,22 @@ func TestConversation_IDLists(t *testing.T) {
 	require.ErrorIs(t, err, errCtrl)
 }
 
-// KNOWN ISSUE, current behavior.
-// Changing a setting for a user without the conversation creates it, and all lists derived from it
-// must be refreshed. The version cache stays (the user's devices do not sync the new conversation),
-// the mute and pin lists stay (a muted group keeps sending offline pushes), and the conversation
-// key is built with user and conversation swapped.
-func TestKnownIssue_SettingAMissingConversationKeepsStaleCaches(t *testing.T) {
+func TestSetUsersConversationField_CreationDropsTheListsOfTheUser(t *testing.T) {
 	x := newConvFixture()
 	fields := map[string]any{"recv_msg_opt": constant.ReceiveNotNotifyMessage, "is_pinned": true}
 	require.NoError(t, x.db.SetUsersConversationFieldTx(ctx0, []string{"bob"}, &model.Conversation{ConversationID: "c", RecvMsgOpt: constant.ReceiveNotNotifyMessage, IsPinned: true}, fields))
 	require.Equal(t, []string{"Create 1"}, x.d.writes)
-	require.ElementsMatch(t, []string{"ids bob", "idsHash bob", "conversation c bob"}, x.cache.deleted)
+	require.ElementsMatch(t, []string{"ids bob", "idsHash bob", "conversation bob c", "version bob", "notReceive c", "notNotify bob", "pinned bob"}, x.cache.deleted)
 }
 
-// KNOWN ISSUE, current behavior.
-// Creating or changing a group conversation raises the user's version, so the cached version must
-// be dropped. It stays, and an incremental sync reports "nothing new" until the cache expires.
-func TestKnownIssue_NewGroupConversationIsNotSynced(t *testing.T) {
+func TestCreateGroupChatConversation_IsSyncedToAllMembers(t *testing.T) {
 	x := newConvFixture("alice")
 	require.NoError(t, x.db.CreateGroupChatConversation(ctx0, "g1", []string{"alice", "bob"}, &model.Conversation{ConversationID: "sg_g1"}))
-	require.NotContains(t, x.cache.deleted, "version alice")
-	require.NotContains(t, x.cache.deleted, "version bob")
+	require.Subset(t, x.cache.deleted, []string{"version alice", "version bob"})
 }
 
-// KNOWN ISSUE, current behavior.
-// Muting an existing conversation must refresh the list of users who do not get offline pushes.
-// SetUserConversations only does so for new conversations.
-func TestKnownIssue_MutingThroughSetConversationHasNoEffectOnPush(t *testing.T) {
+func TestSetUserConversations_MutingRefreshesThePushList(t *testing.T) {
 	x := newConvFixture("alice/c")
 	require.NoError(t, x.db.SetUserConversations(ctx0, "alice", []*model.Conversation{{OwnerUserID: "alice", ConversationID: "c", RecvMsgOpt: constant.ReceiveNotNotifyMessage}}))
-	require.NotContains(t, x.cache.deleted, "notReceive c")
+	require.Contains(t, x.cache.deleted, "notReceive c")
 }
