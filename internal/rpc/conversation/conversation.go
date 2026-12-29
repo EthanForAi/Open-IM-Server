@@ -259,7 +259,7 @@ func (c *conversationServer) getConversations(ctx context.Context, ownerUserID s
 
 // Deprecated
 func (c *conversationServer) SetConversation(ctx context.Context, req *pbconversation.SetConversationReq) (*pbconversation.SetConversationResp, error) {
-	if err := authverify.CheckAccess(ctx, req.GetConversation().GetUserID()); err != nil {
+	if err := authverify.CheckAccess(ctx, req.GetConversation().GetOwnerUserID()); err != nil {
 		return nil, err
 	}
 	var conversation dbModel.Conversation
@@ -277,19 +277,35 @@ func (c *conversationServer) SetConversation(ctx context.Context, req *pbconvers
 	return resp, nil
 }
 
+func checkConversationSettings(req *pbconversation.ConversationReq) error {
+	if req.RecvMsgOpt != nil && !datautil.Contain(req.RecvMsgOpt.Value, constant.ReceiveMessage, constant.NotReceiveMessage, constant.ReceiveNotNotifyMessage) {
+		return errs.ErrArgs.WrapMsg("recvMsgOpt is invalid")
+	}
+	if req.BurnDuration.GetValue() < 0 {
+		return errs.ErrArgs.WrapMsg("burnDuration is negative")
+	}
+	if req.MsgDestructTime.GetValue() < 0 {
+		return errs.ErrArgs.WrapMsg("msgDestructTime is negative")
+	}
+	return nil
+}
+
 func (c *conversationServer) SetConversations(ctx context.Context, req *pbconversation.SetConversationsReq) (*pbconversation.SetConversationsResp, error) {
 	for _, userID := range req.UserIDs {
 		if err := authverify.CheckAccess(ctx, userID); err != nil {
 			return nil, err
 		}
 	}
+	if err := checkConversationSettings(req.Conversation); err != nil {
+		return nil, err
+	}
 	if req.Conversation.ConversationType == constant.WriteGroupChatType {
 		groupInfo, err := c.groupClient.GetGroupInfo(ctx, req.Conversation.GroupID)
 		if err != nil {
+			if errs.ErrRecordNotFound.Is(err) {
+				return nil, servererrs.ErrGroupIDNotFound.WrapMsg(req.Conversation.GroupID)
+			}
 			return nil, err
-		}
-		if groupInfo == nil {
-			return nil, servererrs.ErrGroupIDNotFound.WrapMsg(req.Conversation.GroupID)
 		}
 		if groupInfo.Status == constant.GroupStatusDismissed {
 			return nil, servererrs.ErrDismissedAlready.WrapMsg("group dismissed")
@@ -311,17 +327,11 @@ func (c *conversationServer) SetConversations(ctx context.Context, req *pbconver
 		}
 	}
 
-	var conversation dbModel.Conversation
-	conversation.ConversationID = req.Conversation.ConversationID
-	conversation.ConversationType = req.Conversation.ConversationType
-	conversation.UserID = req.Conversation.UserID
-	conversation.GroupID = req.Conversation.GroupID
-	conversation.CreateTime = time.Now()
-
 	m, conversation, err := UpdateConversationsMap(ctx, req)
 	if err != nil {
 		return nil, err
 	}
+	conversation.CreateTime = time.Now()
 
 	for userID := range conversationMap {
 		unequal := UserUpdateCheckMap(ctx, userID, req.Conversation, conversationMap[userID])
@@ -785,6 +795,10 @@ func (c *conversationServer) DeleteConversations(ctx context.Context, req *pbcon
 	}
 	if req.NeedDeleteTime == 0 && len(req.ConversationIDs) == 0 {
 		return nil, errs.ErrArgs.WrapMsg("need_delete_time or conversationIDs need be set")
+	}
+
+	if req.NeedDeleteTime < 0 {
+		return nil, errs.ErrArgs.WrapMsg("need_delete_time is negative")
 	}
 
 	if req.NeedDeleteTime != 0 && len(req.ConversationIDs) != 0 {
