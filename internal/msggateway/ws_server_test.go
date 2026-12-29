@@ -185,22 +185,31 @@ func TestHandshake_ConnectionLimitBoundary(t *testing.T) {
 	assert.Len(t, auth.parsed, 1, "no work is done for a rejected connection")
 }
 
-// KNOWN ISSUE, current behavior. A browser cannot read the HTTP answer of a failed upgrade, therefore isMsgResp
-// asks for the error over the socket. The connection limit and the argument check run before isMsgResp is known,
-// so these errors still come as HTTP and a web client only sees "connection failed".
-func TestKnownIssue_LimitAndArgumentErrorsIgnoreIsMsgResp(t *testing.T) {
-	_, _, dial := newGwHTTP(t, WithMaxConnNum(0))
+// A browser cannot read the HTTP answer of a failed upgrade, therefore isMsgResp asks for the error over the socket.
+func TestHandshake_LimitAndArgumentErrorsAreSentOverTheSocketWhenAsked(t *testing.T) {
+	expect := func(h gwHandshake, code string) {
+		t.Helper()
+		require.NoError(t, h.err)
+		_, b, err := h.conn.ReadMessage()
+		require.NoError(t, err)
+		assert.Contains(t, string(b), code)
+		_, _, err = h.conn.ReadMessage()
+		assert.Error(t, err, "then the connection is closed")
+	}
+	ws, _, dial := newGwHTTP(t, WithMaxConnNum(0))
 	q := webQuery("good")
 	q.Set("isMsgResp", "true")
-	h := dial(q)
-	assert.Error(t, h.err)
-	assert.Contains(t, h.body, `"errCode":1601`)
+	expect(dial(q), `"errCode":1601`)
+	assert.Empty(t, ws.registerChan)
 
-	_, _, dial = newGwHTTP(t)
+	ws, _, dial = newGwHTTP(t)
 	q.Set("sdkType", "java")
-	h = dial(q)
-	assert.Error(t, h.err)
-	assert.Contains(t, h.body, `"errCode":1602`)
+	expect(dial(q), `"errCode":1602`)
+	q = webQuery("good")
+	q.Set("isMsgResp", "true")
+	q.Set("platformID", "web")
+	expect(dial(q), `"errCode":1602`)
+	assert.Empty(t, ws.registerChan)
 }
 
 func paddedGwFrame(size int) []byte {

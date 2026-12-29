@@ -492,6 +492,10 @@ func (ws *WsServer) wsHandler(w http.ResponseWriter, r *http.Request) {
 	// Create a new connection context
 	connContext := newContext(w, r)
 
+	// Parse essential arguments (e.g., user ID, Token). This comes first because the errors below are sent over the
+	// socket if the arguments ask for it.
+	err := connContext.ParseEssentialArgs()
+
 	// Check if the current number of online user connections exceeds the maximum limit
 	if ws.onlineUserConnNum.Load() >= ws.wsMaxConnNum {
 		// If it exceeds the maximum connection number, return an error via HTTP and stop processing
@@ -499,8 +503,6 @@ func (ws *WsServer) wsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse essential arguments (e.g., user ID, Token)
-	err := connContext.ParseEssentialArgs()
 	if err != nil {
 		// If there's an error during parsing, return an error via HTTP and stop processing
 		ws.handlerError(connContext, w, r, err)

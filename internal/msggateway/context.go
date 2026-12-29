@@ -49,6 +49,9 @@ type UserConnContext struct {
 	RemoteAddr string
 	ConnID     string
 	info       *UserConnContextInfo
+
+	// sendResponse is known before info, so that argument errors can also be answered the way the client asked for.
+	sendResponse bool
 }
 
 func (c *UserConnContext) Deadline() (deadline time.Time, ok bool) {
@@ -122,24 +125,25 @@ func (c *UserConnContext) parseByQuery(query url.Values, header http.Header) err
 		SDKType:     query.Get(SDKType),
 		SDKVersion:  query.Get(SDKVersion),
 	}
-	platformID, err := strconv.Atoi(query.Get(PlatformID))
-	if err != nil {
-		return servererrs.ErrConnArgsErr.WrapMsg("platformID is not int")
-	}
-	info.PlatformID = platformID
 	if val := query.Get(SendResponse); val != "" {
 		ok, err := strconv.ParseBool(val)
 		if err != nil {
 			return servererrs.ErrConnArgsErr.WrapMsg("isMsgResp is not bool")
 		}
 		info.SendResponse = ok
+		c.sendResponse = ok
 	}
+	platformID, err := strconv.Atoi(query.Get(PlatformID))
+	if err != nil {
+		return servererrs.ErrConnArgsErr.WrapMsg("platformID is not int")
+	}
+	info.PlatformID = platformID
 	if info.Compression == "" {
 		info.Compression = header.Get(Compression)
 	}
 	background, err := strconv.ParseBool(query.Get(BackgroundStatus))
 	if err != nil {
-		return err
+		return servererrs.ErrConnArgsErr.WrapMsg("isBackground is not bool")
 	}
 	info.Background = background
 	return c.checkInfo(&info)
@@ -154,6 +158,7 @@ func (c *UserConnContext) parseByJson(data string) error {
 	if err := json.Unmarshal(reqInfo, &info); err != nil {
 		return servererrs.ErrConnArgsErr.WrapMsg("data is not json", "info", err.Error())
 	}
+	c.sendResponse = info.SendResponse
 	return c.checkInfo(&info)
 }
 
@@ -258,7 +263,7 @@ func (c *UserConnContext) GetSDKVersion() string {
 }
 
 func (c *UserConnContext) ShouldSendResp() bool {
-	return c != nil && c.info != nil && c.info.SendResponse
+	return c != nil && (c.sendResponse || (c.info != nil && c.info.SendResponse))
 }
 
 func (c *UserConnContext) SetToken(token string) {
