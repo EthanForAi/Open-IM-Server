@@ -18,6 +18,7 @@ import (
 	"github.com/openimsdk/protocol/sdkws"
 	"github.com/openimsdk/protocol/wrapperspb"
 	"github.com/openimsdk/tools/errs"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 func convAdmin() context.Context { return convAs("imAdmin") }
@@ -392,54 +393,82 @@ func TestCreateSingleChatConversations_WebhookRejects(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The callback for the receiver is sent with the conversation of the sender, and its answer
-// is applied to that one. The second call must describe bob's conversation, and pinning it must pin what bob gets.
-func TestKnownIssue_ReceiverCreationWebhookUsesSenderConversation(t *testing.T) {
-	calls := 0
-	h := newConvHarness(t, func(string, map[string]any) string {
-		if calls++; calls == 2 {
-			return `{"isPinned":true}`
+// Each side has its own callback, and the answer changes only that side.
+func TestCreateSingleChatConversations_WebhookPerSide(t *testing.T) {
+	for _, pinned := range []string{"alice", "bob"} {
+		h := newConvHarness(t, func(_ string, body map[string]any) string {
+			if body["ownerUserId"] == pinned {
+				return `{"isPinned":true}`
+			}
+			return convAllow
+		})
+		h.config.WebhooksConfig.BeforeCreateSingleChatConversations = config.BeforeConfig{Enable: true, Timeout: 5}
+		_, err := h.CreateSingleChatConversations(context.Background(), convSingle(constant.SingleChatType))
+		require.NoError(t, err)
+		var asked [][2]any
+		for _, body := range h.sentHooks(callbackstruct.CallbackBeforeCreateSingleChatConversationsCommand) {
+			asked = append(asked, [2]any{body["ownerUserId"], body["userId"]})
 		}
-		return convAllow
-	})
-	h.config.WebhooksConfig.BeforeCreateSingleChatConversations = config.BeforeConfig{Enable: true, Timeout: 5}
-	_, err := h.CreateSingleChatConversations(context.Background(), convSingle(constant.SingleChatType))
-	require.NoError(t, err)
-	hooks := h.sentHooks(callbackstruct.CallbackBeforeCreateSingleChatConversationsCommand)
-	require.Len(t, hooks, 2)
-	require.Equal(t, "alice", hooks[0]["ownerUserId"])
-	require.Equal(t, "alice", hooks[1]["ownerUserId"])
-	require.Equal(t, "bob", h.db.created[1].OwnerUserID)
-	require.False(t, h.db.created[1].IsPinned)
+		require.Equal(t, [][2]any{{"alice", "bob"}, {"bob", "alice"}}, asked)
+		require.Len(t, h.db.created, 2)
+		for _, c := range h.db.created {
+			require.Equal(t, c.OwnerUserID == pinned, c.IsPinned)
+		}
+	}
 }
 
-// KNOWN ISSUE, current behavior. The conversation of the sender is created before the callback for the receiver is asked,
-// so a rejection leaves only one side. Either both sides must exist or none.
-func TestKnownIssue_RejectedReceiverLeavesHalfASingleChat(t *testing.T) {
-	calls := 0
-	h := newConvHarness(t, func(string, map[string]any) string {
-		if calls++; calls == 2 {
-			return `{"actionCode":0,"errCode":5001,"nextCode":1}`
-		}
-		return convAllow
-	})
-	h.config.WebhooksConfig.BeforeCreateSingleChatConversations = config.BeforeConfig{Enable: true, Timeout: 5}
-	_, err := h.CreateSingleChatConversations(context.Background(), convSingle(constant.SingleChatType))
-	require.Error(t, err)
-	require.Len(t, h.db.created, 1)
-	require.Equal(t, "alice", h.db.created[0].OwnerUserID)
+func TestCreateSingleChatConversations_RejectedSideCreatesNothing(t *testing.T) {
+	for _, rejected := range []string{"alice", "bob"} {
+		h := newConvHarness(t, func(_ string, body map[string]any) string {
+			if body["ownerUserId"] == rejected {
+				return `{"actionCode":0,"errCode":5001,"nextCode":1}`
+			}
+			return convAllow
+		})
+		h.config.WebhooksConfig.BeforeCreateSingleChatConversations = config.BeforeConfig{Enable: true, Timeout: 5}
+		_, err := h.CreateSingleChatConversations(context.Background(), convSingle(constant.SingleChatType))
+		require.Error(t, err)
+		require.Empty(t, h.db.created)
+	}
 }
 
-// KNOWN ISSUE, current behavior. A failed write is only logged: the caller sees success and the "after create" callback
-// reports a conversation which does not exist. CreateGroupChatConversations returns the error, this must do the same.
-func TestKnownIssue_SingleChatCreationHidesDatabaseFailure(t *testing.T) {
-	h := newConvHarness(t, nil)
-	h.config.WebhooksConfig.AfterCreateSingleChatConversations = config.AfterConfig{Enable: true, Timeout: 5}
-	h.fail["CreateConversation"] = errConvStub
-	_, err := h.CreateSingleChatConversations(context.Background(), convSingle(constant.SingleChatType))
-	require.NoError(t, err)
-	require.Empty(t, h.db.created)
-	require.Len(t, h.sentHooks(callbackstruct.CallbackAfterCreateSingleChatConversationsCommand), 2)
+func TestCreateSingleChatConversations_DatabaseFailure(t *testing.T) {
+	duplicate := errs.WrapMsg(mongo.WriteException{WriteErrors: mongo.WriteErrors{{Code: 11000}}}, "exists")
+	for _, tt := range []struct {
+		name  string
+		kind  int32
+		err   error
+		owner string // whose conversation can't be created, empty for all
+		want  error
+		after []string
+	}{
+		{"both sides", constant.SingleChatType, errConvStub, "", errConvStub, nil},
+		{"sender", constant.SingleChatType, errConvStub, "alice", errConvStub, []string{"bob"}},
+		{"receiver", constant.SingleChatType, errConvStub, "bob", errConvStub, []string{"alice"}},
+		{"notification", constant.NotificationChatType, errConvStub, "", errConvStub, nil},
+		{"sender has it already", constant.SingleChatType, duplicate, "alice", nil, []string{"bob"}},
+		{"both have it already", constant.SingleChatType, duplicate, "", nil, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newConvHarness(t, nil)
+			h.config.WebhooksConfig.AfterCreateSingleChatConversations = config.AfterConfig{Enable: true, Timeout: 5}
+			h.fail["CreateConversation "+tt.owner] = tt.err
+			if tt.owner == "" {
+				h.fail["CreateConversation"] = tt.err
+			}
+			_, err := h.CreateSingleChatConversations(context.Background(), convSingle(tt.kind))
+			require.ErrorIs(t, err, tt.want)
+			var created, after []string
+			for _, c := range h.db.created {
+				created = append(created, c.OwnerUserID)
+			}
+			for _, body := range h.sentHooks(callbackstruct.CallbackAfterCreateSingleChatConversationsCommand) {
+				after = append(after, body["ownerUserId"].(string))
+			}
+			require.Equal(t, tt.after, created)
+			require.Equal(t, tt.after, after)
+		})
+	}
 }
 
 func TestCreateGroupChatConversations(t *testing.T) {

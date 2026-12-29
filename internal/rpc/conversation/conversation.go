@@ -23,6 +23,7 @@ import (
 	"github.com/openimsdk/open-im-server/v3/pkg/dbbuild"
 	"github.com/openimsdk/open-im-server/v3/pkg/rpcli"
 
+	"go.mongodb.org/mongo-driver/mongo"
 	"google.golang.org/grpc"
 
 	"github.com/openimsdk/open-im-server/v3/pkg/common/config"
@@ -391,59 +392,48 @@ func (c *conversationServer) UpdateConversationsByUser(ctx context.Context, req 
 
 // create conversation without notification for msg redis transfer.
 func (c *conversationServer) CreateSingleChatConversations(ctx context.Context, req *pbconversation.CreateSingleChatConversationsReq) (*pbconversation.CreateSingleChatConversationsResp, error) {
-	var conversation dbModel.Conversation
-	conversation.CreateTime = time.Now()
-
+	var conversations []*dbModel.Conversation
+	add := func(ownerUserID, userID string) {
+		conversations = append(conversations, &dbModel.Conversation{
+			OwnerUserID:      ownerUserID,
+			UserID:           userID,
+			ConversationID:   req.ConversationID,
+			ConversationType: req.ConversationType,
+			CreateTime:       time.Now(),
+		})
+	}
 	switch req.ConversationType {
 	case constant.SingleChatType:
-		// sendUser create
-		conversation.ConversationID = req.ConversationID
-		conversation.ConversationType = req.ConversationType
-		conversation.OwnerUserID = req.SendID
-		conversation.UserID = req.RecvID
-
-		if err := c.webhookBeforeCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.BeforeCreateSingleChatConversations, &conversation); err != nil && err != servererrs.ErrCallbackContinue {
-			return nil, err
-		}
-
-		err := c.conversationDatabase.CreateConversation(ctx, []*dbModel.Conversation{&conversation})
-		if err != nil {
-			log.ZWarn(ctx, "create conversation failed", err, "conversation", conversation)
-		}
-
-		c.webhookAfterCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.AfterCreateSingleChatConversations, &conversation)
-
-		// recvUser create
-		conversation2 := conversation
-		conversation2.OwnerUserID = req.RecvID
-		conversation2.UserID = req.SendID
-
-		if err := c.webhookBeforeCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.BeforeCreateSingleChatConversations, &conversation); err != nil && err != servererrs.ErrCallbackContinue {
-			return nil, err
-		}
-
-		err = c.conversationDatabase.CreateConversation(ctx, []*dbModel.Conversation{&conversation2})
-		if err != nil {
-			log.ZWarn(ctx, "create conversation failed", err, "conversation2", conversation)
-		}
-
-		c.webhookAfterCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.AfterCreateSingleChatConversations, &conversation2)
+		add(req.SendID, req.RecvID)
+		add(req.RecvID, req.SendID)
 	case constant.NotificationChatType:
-		conversation.ConversationID = req.ConversationID
-		conversation.ConversationType = req.ConversationType
-		conversation.OwnerUserID = req.RecvID
-		conversation.UserID = req.SendID
+		add(req.RecvID, req.SendID)
+	}
 
-		if err := c.webhookBeforeCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.BeforeCreateSingleChatConversations, &conversation); err != nil && err != servererrs.ErrCallbackContinue {
+	// Ask for both sides before creating one, so a rejection does not leave half a chat.
+	for _, conversation := range conversations {
+		if err := c.webhookBeforeCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.BeforeCreateSingleChatConversations, conversation); err != nil && err != servererrs.ErrCallbackContinue {
 			return nil, err
 		}
+	}
 
-		err := c.conversationDatabase.CreateConversation(ctx, []*dbModel.Conversation{&conversation})
-		if err != nil {
-			log.ZWarn(ctx, "create conversation failed", err, "conversation2", conversation)
+	var createErr error
+	for _, conversation := range conversations {
+		if err := c.conversationDatabase.CreateConversation(ctx, []*dbModel.Conversation{conversation}); err != nil {
+			if mongo.IsDuplicateKeyError(err) { // the user has the conversation already, for example because he changed its settings
+				log.ZDebug(ctx, "conversation exists", "conversation", conversation)
+				continue
+			}
+			log.ZWarn(ctx, "create conversation failed", err, "conversation", conversation)
+			if createErr == nil {
+				createErr = err
+			}
+			continue // the other side can still get its conversation
 		}
-
-		c.webhookAfterCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.AfterCreateSingleChatConversations, &conversation)
+		c.webhookAfterCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.AfterCreateSingleChatConversations, conversation)
+	}
+	if createErr != nil {
+		return nil, createErr
 	}
 
 	return &pbconversation.CreateSingleChatConversationsResp{}, nil
