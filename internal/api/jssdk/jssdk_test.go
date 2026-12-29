@@ -244,24 +244,31 @@ func TestConversations_LastMessageVisibility(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. If a user has deleted every message, there is no valid last message to fetch, and
-// the deleted one stays in the answer as lastMsg. Such a conversation should be treated like an empty one.
-func TestKnownIssue_DeletedMessageIsShownWhenNoneIsLeft(t *testing.T) {
-	b := &jsBackend{convs: []jsConv{{id: "c", groupID: "g", maxSeq: 5, lastDeleted: true, allDeleted: true}}}
-	resp, err := newJS(b).getConversations(jsCtx(), &jssdk.GetConversationsReq{ConversationIDs: []string{"c"}})
+func TestConversations_AllMessagesDeletedIsLikeEmpty(t *testing.T) {
+	js := newJS(&jsBackend{convs: []jsConv{{id: "c", groupID: "g", maxSeq: 5, lastDeleted: true, allDeleted: true}, {id: "d", groupID: "g", maxSeq: 5, lastDeleted: true}}})
+	byID, err := js.getConversations(jsCtx(), &jssdk.GetConversationsReq{ConversationIDs: []string{"c", "d"}})
 	require.NoError(t, err)
-	require.Len(t, resp.Conversations, 1, "should be 0")
-	assert.EqualValues(t, constant.MsgStatusHasDeleted, resp.Conversations[0].LastMsg.Status)
+	active, err := js.getActiveConversations(jsCtx(), &jssdk.GetActiveConversationsReq{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"d"}, jsIDs(byID.Conversations))
+	assert.Equal(t, []string{"d"}, jsIDs(active.Conversations))
 }
 
-// KNOWN ISSUE, current behavior. Messages that were cleared (seq below minSeq) still count as unread, so the badge
-// shows a number for conversations that are not even listed. Counting must start at minSeq-1 at the earliest.
-func TestKnownIssue_ClearedMessagesCountAsUnread(t *testing.T) {
-	b := &jsBackend{convs: []jsConv{{id: "c", groupID: "g", maxSeq: 5, minSeq: 6}}}
-	resp, err := newJS(b).getConversations(jsCtx(), &jssdk.GetConversationsReq{ConversationIDs: []string{"c"}})
-	require.NoError(t, err)
-	assert.Empty(t, resp.Conversations)
-	assert.EqualValues(t, 5, resp.UnreadCount, "should be 0")
+func TestUnreadCount_IgnoresClearedMessages(t *testing.T) {
+	for _, tc := range []struct{ maxSeq, minSeq, read, want int64 }{
+		{5, 6, 0, 0}, {5, 5, 0, 1}, {5, 4, 0, 2}, {5, 2, 4, 1}, {5, 0, 0, 5}, {5, 0, 9, 0},
+	} {
+		// "z" is not on the first page of the active conversations, but its messages count too.
+		js := newJS(&jsBackend{convs: []jsConv{{id: "a", groupID: "g", maxSeq: 1, read: 1, lastTime: 2},
+			{id: "z", groupID: "g", maxSeq: tc.maxSeq, minSeq: tc.minSeq, read: tc.read, lastTime: 1}}})
+		byID, err := js.getConversations(jsCtx(), &jssdk.GetConversationsReq{ConversationIDs: []string{"a", "z"}})
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, byID.UnreadCount, "%+v", tc)
+		active, err := js.getActiveConversations(jsCtx(), &jssdk.GetActiveConversationsReq{Count: 1})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a"}, jsIDs(active.Conversations))
+		assert.Equal(t, tc.want, active.UnreadCount, "%+v", tc)
+	}
 }
 
 func TestDownstreamFailures(t *testing.T) {

@@ -137,9 +137,16 @@ func (x *JSSdk) getActiveConversations(ctx context.Context, req *jssdk.GetActive
 	}
 	sort.Sort(&sortConversations)
 	sortList := sortConversations.Top(int(req.Count))
-	conversations, err := x.conversationClient.GetConversations(ctx, datautil.Slice(sortList, func(c *msg.ActiveConversation) string {
+	queryIDs := datautil.Slice(sortList, func(c *msg.ActiveConversation) string {
 		return c.ConversationID
-	}), req.OwnerUserID)
+	})
+	// The unread count covers all conversations, and it depends on the MinSeq of those that may be unread.
+	for _, c := range activeConversation[len(sortList):] {
+		if c.MaxSeq > readSeq[c.ConversationID] {
+			queryIDs = append(queryIDs, c.ConversationID)
+		}
+	}
+	conversations, err := x.conversationClient.GetConversations(ctx, queryIDs, req.OwnerUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -179,10 +186,7 @@ func (x *JSSdk) getActiveConversations(ctx context.Context, req *jssdk.GetActive
 	}
 	var unreadCount int64
 	for _, c := range activeConversation {
-		count := c.MaxSeq - readSeq[c.ConversationID]
-		if count > 0 {
-			unreadCount += count
-		}
+		unreadCount += unreadNum(c.MaxSeq, readSeq[c.ConversationID], conversationMap[c.ConversationID])
 	}
 	return &jssdk.GetActiveConversationsResp{
 		Conversations: resp,
@@ -235,16 +239,18 @@ func (x *JSSdk) getConversations(ctx context.Context, req *jssdk.GetConversation
 		return nil, err
 	}
 	var unreadCount int64
-	for conversationID, maxSeq := range maxSeqs {
-		count := maxSeq - readSeqs[conversationID]
-		if count > 0 {
-			unreadCount += count
-		}
+	for _, c := range conversations {
+		unreadCount += unreadNum(maxSeqs[c.ConversationID], readSeqs[c.ConversationID], c)
 	}
 	return &jssdk.GetConversationsResp{
 		Conversations: resp,
 		UnreadCount:   unreadCount,
 	}, nil
+}
+
+// unreadNum counts the messages after readSeq that the user can still see. Messages before MinSeq were cleared.
+func unreadNum(maxSeq, readSeq int64, conv *conversation.Conversation) int64 {
+	return max(maxSeq-max(readSeq, conv.GetMinSeq()-1), 0)
 }
 
 func (x *JSSdk) filterConversationSeqs(conversations []*conversation.Conversation, maxSeqs map[string]int64) []*msg.ConversationSeqs {
@@ -288,8 +294,12 @@ func (x *JSSdk) checkMessagesAndGetLastMessage(ctx context.Context, userID strin
 			log.ZError(ctx, "fetchLatestValidMessages", err, "conversationIDs", conversationIDs)
 			return
 		}
-		for conversationID, message := range resp.Msgs {
-			messages[conversationID] = &sdkws.PullMsgs{Msgs: []*sdkws.MsgData{message}}
+		for _, conversationID := range conversationIDs {
+			if message := resp.Msgs[conversationID]; message != nil {
+				messages[conversationID] = &sdkws.PullMsgs{Msgs: []*sdkws.MsgData{message}}
+			} else {
+				delete(messages, conversationID) // no message is left
+			}
 		}
 	}
 
