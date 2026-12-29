@@ -115,12 +115,12 @@ var cacheTopics = func() *config.LocalCache {
 
 func TestCache_PublishedKeysAreSortedByTopic(t *testing.T) {
 	got := GetPublishKeysByTopic([]string{"U", "G", "F", "C", "unknown"}, []string{
-		"USER_INFO:a", "USER_GLOBAL_RECV_MSG_OPT_KEY:a", "GROUP_INFO:g", "GROUP_MEMBER_IDS:g", "GROUP_MEMBER_INFO:g-a",
+		"USER_INFO:a", "USER_GLOBAL_RECV_MSG_OPT_KEY:a", "GROUP_INFO:g", "GROUP_MEMBER_IDS:g", "GROUP_MEMBER_INFO:g:a",
 		"FRIEND_IDS:a", "BLACK_IDS:a", "CONVERSATION:a:c", "CONVERSATION_IDS:a", "CONVERSATION_NOT_RECEIVE_MESSAGE_USER_IDS:c",
 		"SOMETHING_ELSE:a",
 	})
 	assert.Equal(t, map[string][]string{
-		"U": {"USER_INFO:a", "USER_GLOBAL_RECV_MSG_OPT_KEY:a"}, "G": {"GROUP_INFO:g", "GROUP_MEMBER_IDS:g", "GROUP_MEMBER_INFO:g-a"},
+		"U": {"USER_INFO:a", "USER_GLOBAL_RECV_MSG_OPT_KEY:a"}, "G": {"GROUP_INFO:g", "GROUP_MEMBER_IDS:g", "GROUP_MEMBER_INFO:g:a"},
 		"F": {"FRIEND_IDS:a", "BLACK_IDS:a"}, "C": {"CONVERSATION:a:c", "CONVERSATION_IDS:a", "CONVERSATION_NOT_RECEIVE_MESSAGE_USER_IDS:c"},
 		"unknown": {},
 	}, got)

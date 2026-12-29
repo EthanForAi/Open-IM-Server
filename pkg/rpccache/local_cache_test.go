@@ -65,7 +65,7 @@ var localReads = []struct {
 			v, err := c.group.GetGroupInfo(ctx, "g")
 			return v.GetStatus(), err
 		}, int32(1), int32(2)},
-	{"group member", "getGroupMemberCache", "G", "GROUP_MEMBER_INFO:g-u",
+	{"group member", "getGroupMemberCache", "G", "GROUP_MEMBER_INFO:g:u",
 		&group.GetGroupMemberCacheResp{Member: &sdkws.GroupMemberFullInfo{RoleLevel: 100}}, &group.GetGroupMemberCacheResp{Member: &sdkws.GroupMemberFullInfo{RoleLevel: 20}},
 		func(ctx context.Context, c *localCaches) (any, error) {
 			v, err := c.group.GetGroupMember(ctx, "g", "u")
@@ -193,15 +193,14 @@ func TestKnownIssue_CancelledRequestFailsTheOthers(t *testing.T) {
 	cancel()
 	_, err := c.group.GetGroupInfo(ctx, "g")
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = c.group.GetGroupInfo(context.Background(), "g")
-	assert.ErrorIs(t, err, context.Canceled, "should be loaded again")
-	assert.Equal(t, 1, rpc.count("getGroupInfoCache"))
+	info, err := c.group.GetGroupInfo(context.Background(), "g")
+	require.NoError(t, err)
+	assert.Equal(t, "g", info.GroupID)
+	assert.Equal(t, 2, rpc.count("getGroupInfoCache"))
 }
 
-// KNOWN ISSUE, current behavior. Group and user ID are joined with "-", which may be part of both. User "b-c" in
-// group "a" and user "c" in group "a-b" share one entry, so one of them is given the role of the other. The Redis
-// key is built the same way. The separator must be one that IDs cannot contain, such as ":".
-func TestKnownIssue_GroupMemberKeysCollide(t *testing.T) {
+// User "b-c" in group "a" and user "c" in group "a-b" are different members.
+func TestLocalCache_GroupMembersWithHyphensAreKeptApart(t *testing.T) {
 	rpc := newCacheRPC()
 	_, rdb := newPubsubRedis(t)
 	c := newLocalCaches(rpc, testLocalCache(), rdb)
@@ -214,7 +213,8 @@ func TestKnownIssue_GroupMemberKeysCollide(t *testing.T) {
 	require.NoError(t, err)
 	m, err := c.group.GetGroupMember(context.Background(), "a", "b-c")
 	require.NoError(t, err)
-	assert.Equal(t, "a-b", m.GroupID, "should be a")
+	assert.Equal(t, "a", m.GroupID)
+	assert.Equal(t, "b-c", m.UserID)
 }
 
 func TestLocalCache_FriendRequestDirection(t *testing.T) {
