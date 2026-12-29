@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -640,20 +639,21 @@ func TestDeleteOutdatedData_Failure(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The record is deleted before the content. When the store fails, the next run cannot find
-// the file any more and it stays in the bucket forever. The record must survive until its content is gone.
-func TestKnownIssue_DeleteOutdatedDataLosesFileWhenStoreFails(t *testing.T) {
+// The record is needed to find the content in the next run.
+func TestDeleteOutdatedData_KeepsTheRecordWhenTheStoreFails(t *testing.T) {
 	h := newThirdHarness()
-	h.s3db.objects = []*model.Object{{Name: "alice/a", Key: "k1"}}
+	h.s3db.objects = []*model.Object{{Name: "alice/a", Key: "k1"}, {Name: "bob/b", Key: "k2"}}
 	h.fail["DeleteObject"] = errThirdStub
-	_, err := h.DeleteOutdatedData(thirdAs("imAdmin"), &pbthird.DeleteOutdatedDataReq{Limit: 1})
+	_, err := h.DeleteOutdatedData(thirdAs("imAdmin"), &pbthird.DeleteOutdatedDataReq{Limit: 2})
 	require.ErrorIs(t, err, errThirdStub)
-	require.Empty(t, h.s3db.objects)
+	require.Equal(t, []*model.Object{{Name: "alice/a", Key: "k1"}, {Name: "bob/b", Key: "k2"}}, h.s3db.saved, "one failure does not stop the others")
+
+	h.s3db.objects = h.s3db.saved
 	delete(h.fail, "DeleteObject")
-	resp, err := h.DeleteOutdatedData(thirdAs("imAdmin"), &pbthird.DeleteOutdatedDataReq{Limit: 1})
+	resp, err := h.DeleteOutdatedData(thirdAs("imAdmin"), &pbthird.DeleteOutdatedDataReq{Limit: 2})
 	require.NoError(t, err)
-	require.Zero(t, resp.Count)
-	require.Equal(t, []string{"record alice/a"}, h.steps)
+	require.EqualValues(t, 2, resp.Count)
+	require.Equal(t, []string{"record alice/a", "record bob/b", "record alice/a", "file k1", "record bob/b", "file k2"}, h.steps)
 }
 
 // KNOWN ISSUE, current behavior. DelS3Key expects the key in the store, but gets the name of the record. If the file was
@@ -851,15 +851,15 @@ func TestThirdRequestCheck(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. A negative badge is stored as it is, SetAppBadgeReq.Check only looks at the user. It must
-// be rejected with ErrArgs, the push service adds new messages to this number.
-func TestKnownIssue_NegativeAppBadgeIsStored(t *testing.T) {
+// The push service adds new messages to this number.
+func TestSetAppBadge_NegativeIsRefused(t *testing.T) {
 	h := newThirdHarness()
-	req := &pbthird.SetAppBadgeReq{UserID: "alice", AppUnreadCount: math.MinInt32}
-	require.NoError(t, req.Check())
-	_, err := h.thirdServer.SetAppBadge(thirdAs("alice"), req)
+	_, err := h.thirdServer.SetAppBadge(thirdAs("alice"), &pbthird.SetAppBadgeReq{UserID: "alice", AppUnreadCount: -1})
+	require.True(t, errs.ErrArgs.Is(err), "got %v", err)
+	require.Nil(t, h.db.badge)
+	_, err = h.thirdServer.SetAppBadge(thirdAs("alice"), &pbthird.SetAppBadgeReq{UserID: "alice"})
 	require.NoError(t, err)
-	require.Equal(t, []any{"alice", math.MinInt32}, h.db.badge)
+	require.Equal(t, []any{"alice", 0}, h.db.badge)
 }
 
 func TestPutUpdate(t *testing.T) {

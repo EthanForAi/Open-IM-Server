@@ -340,6 +340,7 @@ func (t *thirdServer) DeleteOutdatedData(ctx context.Context, req *third.DeleteO
 	if err != nil {
 		return nil, err
 	}
+	var failed error
 	for i, obj := range models {
 		if err := t.s3dataBase.DeleteSpecifiedData(ctx, engine, []string{obj.Name}); err != nil {
 			return nil, errs.Wrap(err)
@@ -354,9 +355,17 @@ func (t *thirdServer) DeleteOutdatedData(ctx context.Context, req *third.DeleteO
 		log.ZDebug(ctx, "delete s3 object record", "index", i, "s3", obj, "count", count)
 		if count == 0 {
 			if err := t.s3.DeleteObject(ctx, obj.Key); err != nil {
-				return nil, err
+				failed = err
+				// Without its record the content is never found again. Put it back for the next run.
+				if err := t.s3dataBase.SetObject(context.WithoutCancel(ctx), obj); err != nil {
+					log.ZError(ctx, "restore s3 object record failed", err, "s3", obj)
+				}
+				continue
 			}
 		}
+	}
+	if failed != nil {
+		return nil, failed
 	}
 	return &third.DeleteOutdatedDataResp{Count: int32(len(models))}, nil
 }
