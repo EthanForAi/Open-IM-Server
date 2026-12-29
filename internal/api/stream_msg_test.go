@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -108,11 +109,12 @@ func TestPutStream_PermanentErrorsAreReturned(t *testing.T) {
 	}
 }
 
-func TestPutStream_InterruptedUploadIsRefused(t *testing.T) {
+func TestPutStream_InterruptedUploadIsNotFinished(t *testing.T) {
 	r, reg := newAPIRouter(t, apiTestConfig())
 	body := io.MultiReader(strings.NewReader("half"), iotest.ErrReader(errors.New("connection reset")))
 	assert.Equal(t, 1001, serveAPI(r, http.MethodPut, streamPath, streamHeader, body).ErrCode)
-	assert.Empty(t, reg.calls, "the message must not be marked as finished")
+	_, ends := streamed(t, reg.calls)
+	assert.Zero(t, ends, "the message must not be marked as finished")
 }
 
 func TestUTF8Reader_NeverSplitsACharacter(t *testing.T) {
@@ -130,49 +132,76 @@ func TestUTF8Reader_NeverSplitsACharacter(t *testing.T) {
 	assert.Equal(t, []string{"a", "中", "é", "😀", "b"}, parts)
 }
 
-// KNOWN ISSUE, current behavior. Bytes that did not fit into the previous read stay in the internal buffer and are
-// thrown away at the end of the body. Text in Chinese loses its last characters without any error as soon as it is
-// longer than the 256 byte buffer. The rest must be returned before io.EOF.
-func TestKnownIssue_StreamUploadLosesTheEndOfWideText(t *testing.T) {
-	r, reg := newAPIRouter(t, apiTestConfig())
-	require.Zero(t, serveAPI(r, http.MethodPut, streamPath, streamHeader, strings.NewReader(strings.Repeat("中", 256))).ErrCode)
-	text, ends := streamed(t, reg.calls)
-	assert.Equal(t, 255, strings.Count(text, "中"), "should be 256")
-	assert.Equal(t, 1, ends)
+func TestPutStream_WideTextLongerThanTheBuffer(t *testing.T) {
+	for _, n := range []int{85, 86, 256, 5000} {
+		r, reg := newAPIRouter(t, apiTestConfig())
+		require.Zero(t, serveAPI(r, http.MethodPut, streamPath, streamHeader, strings.NewReader(strings.Repeat("中", n))).ErrCode)
+		text, ends := streamed(t, reg.calls)
+		assert.Equal(t, n, strings.Count(text, "中"))
+		assert.Equal(t, 1, ends)
+	}
 }
 
-// KNOWN ISSUE, current behavior. After an invalid byte the reader finds no valid prefix any more and drops the
-// whole rest of the body, still reporting success. It should fail or replace the invalid byte.
-func TestKnownIssue_StreamUploadDropsEverythingAfterAnInvalidByte(t *testing.T) {
-	r, reg := newAPIRouter(t, apiTestConfig())
-	got := serveAPI(r, http.MethodPut, streamPath, streamHeader, strings.NewReader("\xffhello"))
-	assert.Zero(t, got.ErrCode)
-	text, ends := streamed(t, reg.calls)
-	assert.Empty(t, text)
-	assert.Equal(t, 1, ends)
+// Everything before the invalid byte is forwarded. Success would hide that the rest is missing.
+func TestPutStream_InvalidTextIsRefusedAndNotFinished(t *testing.T) {
+	for body, want := range map[string]string{"\xffhello": "", "ok\xffhello": "ok", "end\xe4\xb8": "end"} {
+		r, reg := newAPIRouter(t, apiTestConfig())
+		assert.Equal(t, 1001, serveAPI(r, http.MethodPut, streamPath, streamHeader, strings.NewReader(body)).ErrCode)
+		text, ends := streamed(t, reg.calls)
+		assert.Equal(t, want, text)
+		assert.Zero(t, ends)
+	}
 }
 
-// KNOWN ISSUE, current behavior. The logging middleware reads the whole body before the handler starts. A bot that
-// uploads its answer piece by piece in one PUT request is not streamed at all: the receiver sees nothing until the
-// upload has ended. The logger must leave the body of this route alone.
-func TestKnownIssue_StreamUploadIsForwardedOnlyAfterItEnds(t *testing.T) {
+// A bot uploads its answer piece by piece in one PUT request. The receivers must see each piece when it arrives.
+func TestPutStream_ForwardsEachPieceWhenItArrives(t *testing.T) {
 	r, reg := newAPIRouter(t, apiTestConfig())
-	forwarded := make(chan struct{}, 10)
-	reg.on("AppendStreamMsg", func(_, _ proto.Message) error { forwarded <- struct{}{}; return nil })
+	forwarded := make(chan string, 10)
+	reg.on("AppendStreamMsg", func(req, _ proto.Message) error {
+		forwarded <- strings.Join(req.(*msg.AppendStreamMsgReq).Packets, "")
+		return nil
+	})
 	pr, pw := io.Pipe()
 	done := make(chan apiReply, 1)
 	go func() { done <- serveAPI(r, http.MethodPut, streamPath, streamHeader, pr) }()
 	for _, part := range []string{"part one", " part two"} {
-		_, err := pw.Write([]byte(part)) // returns when the server has read it
+		_, err := pw.Write([]byte(part))
 		require.NoError(t, err)
-	}
-	select {
-	case <-forwarded:
-		t.Fatal("the body is streamed now: update this test")
-	case <-time.After(50 * time.Millisecond):
+		select {
+		case got := <-forwarded:
+			assert.Equal(t, part, got)
+		case <-time.After(10 * time.Second):
+			t.Fatal("not forwarded before the upload ended")
+		}
 	}
 	require.NoError(t, pw.Close())
 	assert.Zero(t, (<-done).ErrCode)
-	text, _ := streamed(t, reg.calls)
+	text, ends := streamed(t, reg.calls)
 	assert.Equal(t, "part one part two", text)
+	assert.Equal(t, 1, ends)
+}
+
+// Over a real connection the handler can end while the client is still uploading.
+func TestPutStream_GivesUpWhileTheClientIsStillSending(t *testing.T) {
+	r, reg := newAPIRouter(t, apiTestConfig())
+	reg.on("AppendStreamMsg", func(_, _ proto.Message) error { return servererrs.ErrNoPermission.Wrap() })
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	req, err := http.NewRequest(http.MethodPut, srv.URL+streamPath, pr)
+	require.NoError(t, err)
+	for k, v := range streamHeader {
+		req.Header.Set(k, v)
+	}
+	go func() {
+		for err := error(nil); err == nil; time.Sleep(time.Millisecond) {
+			_, err = pw.Write([]byte("more text"))
+		}
+	}()
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	assert.Contains(t, string(b), `"errCode":1002`)
 }

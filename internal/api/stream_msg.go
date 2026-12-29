@@ -27,11 +27,25 @@ func (m *MessageApi) AppendStreamMsg(c *gin.Context) {
 	a2r.Call(c, msg.MsgClient.AppendStreamMsg, m.Client)
 }
 
+const streamBodyKey = "streamBody"
+
+// keepStreamBody hides the body of a stream upload from the logger. The logger reads the whole body before the handler
+// runs, and the receivers would see nothing until the upload has ended.
+func keepStreamBody(c *gin.Context) {
+	if c.Request.Method == http.MethodPut && c.FullPath() == "/msg/append_stream_msg" {
+		c.Set(streamBodyKey, c.Request.Body)
+		c.Request.Body = http.NoBody
+	}
+}
+
 func (m *MessageApi) PutStreamMsg(c *gin.Context) {
 	var (
 		conversationID string
 		clientMsgID    string
 	)
+	if body, ok := c.Get(streamBodyKey); ok {
+		c.Request.Body = body.(io.ReadCloser)
+	}
 	{
 		operationID := c.GetHeader(constant.OperationID)
 		if operationID == "" {
@@ -76,8 +90,10 @@ func (m *MessageApi) PutStreamMsg(c *gin.Context) {
 	}
 	done := make(chan struct{})
 	streamCh := make(chan string, 8)
+	var readErr error // set before streamCh is closed
 
-	go func() {
+	// If appending fails, the request ends before this goroutine does, and gin uses c for another request.
+	go func(c *gin.Context) {
 		defer func() {
 			close(streamCh)
 			c.Request.Body.Close()
@@ -97,7 +113,8 @@ func (m *MessageApi) PutStreamMsg(c *gin.Context) {
 				if err == io.EOF {
 					log.ZDebug(c, "read request body stream msg done", "clientMsgID", clientMsgID)
 				} else {
-					log.ZError(c, "read request body stream msg failed", err, "clientMsgID", clientMsgID, "error", err)
+					log.ZWarn(c, "read request body stream msg failed", err, "clientMsgID", clientMsgID)
+					readErr = err
 				}
 				return
 			}
@@ -105,7 +122,7 @@ func (m *MessageApi) PutStreamMsg(c *gin.Context) {
 				time.Sleep(time.Millisecond * 10)
 			}
 		}
-	}()
+	}(c.Copy())
 
 	var (
 		packet   []string
@@ -162,6 +179,11 @@ func (m *MessageApi) PutStreamMsg(c *gin.Context) {
 				packet = append(packet, s)
 			}
 			if !ok {
+				if readErr != nil {
+					// An interrupted upload must not mark the message as finished.
+					lastErr = errs.ErrArgs.WrapMsg("read http request body failed", "err", readErr.Error())
+					return
+				}
 				end = true
 			}
 			doAppend()
@@ -212,5 +234,7 @@ func (r *UTF8Reader) Read(b []byte) (int, error) {
 }
 
 func (m *MessageApi) putErr(c *gin.Context, err error) {
+	// The upload may still be going on, and a kept-alive connection would read more of it before it sends the answer.
+	c.Header("Connection", "close")
 	c.JSON(http.StatusOK, apiresp.ParseError(err))
 }
