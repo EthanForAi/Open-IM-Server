@@ -252,6 +252,12 @@ func TestCronStart_FailsWithoutAService(t *testing.T) {
 	}
 }
 
+func TestCronStart_NeedsAnAdministrator(t *testing.T) {
+	conf := cronStartConfig(1)
+	conf.Share.IMAdminUser.UserIDs = nil
+	require.ErrorContains(t, Start(context.Background(), conf, &cronStubDiscovery{}, nil), "imAdminUser")
+}
+
 func TestCronStart_DisabledWaitsForShutdown(t *testing.T) {
 	for _, retain := range []int{0, -1} {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -299,7 +305,10 @@ func (r *cronStubRedis) SetNX(ctx context.Context, key string, value any, ttl ti
 }
 
 // EvalSha stands for the unlock script: delete the key if it still has the value of the owner.
-func (r *cronStubRedis) EvalSha(_ context.Context, _ string, keys []string, args ...any) *redis.Cmd {
+func (r *cronStubRedis) EvalSha(ctx context.Context, _ string, keys []string, args ...any) *redis.Cmd {
+	if err := ctx.Err(); err != nil {
+		return redis.NewCmdResult(nil, err)
+	}
 	if r.unlockErr != nil {
 		return redis.NewCmdResult(nil, r.unlockErr)
 	}
@@ -356,6 +365,12 @@ func TestCronRedisLocker(t *testing.T) {
 		ran := false
 		locker.ExecuteWithLock(ctx, "deleteMsg", func() { ran = true })
 		require.True(t, ran)
+	})
+	t.Run("releases when the server stops during the task", func(t *testing.T) {
+		locker, rdb := newLocker()
+		ctx, cancel := context.WithCancel(ctx)
+		locker.ExecuteWithLock(ctx, "deleteMsg", cancel)
+		require.Empty(t, rdb.values, "the task would be skipped for 5 minutes after a restart")
 	})
 	t.Run("releases after a panic", func(t *testing.T) {
 		locker, rdb := newLocker()

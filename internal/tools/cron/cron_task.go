@@ -2,6 +2,7 @@ package cron
 
 import (
 	"context"
+	"time"
 
 	"github.com/robfig/cron/v3"
 	"google.golang.org/grpc"
@@ -33,6 +34,9 @@ func Start(ctx context.Context, conf *Config, client discovery.SvcDiscoveryRegis
 		log.ZInfo(ctx, "disable cron")
 		<-ctx.Done()
 		return nil
+	}
+	if len(conf.Share.IMAdminUser.UserIDs) == 0 {
+		return errs.New("the cron tasks need an administrator, imAdminUser.userIDs in share.yml is empty").Wrap()
 	}
 	ctx = mcontext.SetOpUserID(ctx, conf.Share.IMAdminUser.UserIDs[0])
 
@@ -96,7 +100,11 @@ func Start(ctx context.Context, conf *Config, client discovery.SvcDiscoveryRegis
 	log.ZDebug(ctx, "cron task server is running")
 	<-ctx.Done()
 	log.ZDebug(ctx, "cron task server is shutting down")
-	srv.cron.Stop()
+	// The running tasks end at their next request. Let them release their locks.
+	select {
+	case <-srv.cron.Stop().Done():
+	case <-time.After(5 * time.Second):
+	}
 
 	return nil
 }

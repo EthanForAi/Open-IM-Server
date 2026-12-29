@@ -57,7 +57,8 @@ func (e *RedisLocker) ExecuteWithLock(ctx context.Context, taskName string, task
 		return
 	}
 	defer func() {
-		err := e.unlock(ctx, taskName, owner)
+		// The context is cancelled when the server stops, but the lock has to be released all the same.
+		err := e.unlock(context.WithoutCancel(ctx), taskName, owner)
 		if err == nil {
 			log.ZDebug(ctx, "cron lock unlock", "taskName", taskName, "owner", owner)
 		} else {
