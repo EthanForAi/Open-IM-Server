@@ -442,13 +442,16 @@ func TestRespondFriendApply_Refuse(t *testing.T) {
 	require.Empty(t, f.hooks, "the agree webhooks do not apply to a refusal")
 }
 
-// KNOWN ISSUE, current behavior. Agreeing records who handled the request, refusing does not. handlerUserID must be bob.
-func TestKnownIssue_RefusedRequestHasNoHandler(t *testing.T) {
-	f := newRelFixture(t)
-	f.apply("alice", "bob", constant.FriendResponseNotHandle, 1000)
-	_, err := f.srv.RespondFriendApply(relAs("bob"), &relation.RespondFriendApplyReq{FromUserID: "alice", ToUserID: "bob", HandleResult: constant.FriendResponseRefuse})
-	require.NoError(t, err)
-	require.Empty(t, f.store.request("alice", "bob").HandlerUserID)
+func TestRespondFriendApply_RecordsWhoHandledTheRequest(t *testing.T) {
+	for _, result := range []int32{constant.FriendResponseAgree, constant.FriendResponseRefuse} {
+		for _, op := range []string{"bob", "imAdmin"} {
+			f := newRelFixture(t)
+			f.apply("alice", "bob", constant.FriendResponseNotHandle, 1000)
+			_, err := f.srv.RespondFriendApply(relAs(op), &relation.RespondFriendApplyReq{FromUserID: "alice", ToUserID: "bob", HandleResult: result})
+			require.NoError(t, err)
+			require.Equal(t, op, f.store.request("alice", "bob").HandlerUserID)
+		}
+	}
 }
 
 func TestRespondFriendApply_ApplicantCannotAnswerOwnRequest(t *testing.T) {
@@ -519,9 +522,8 @@ func TestRespondFriendApply_RequestDoesNotExist(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. Both agree webhooks send the recipient of the request as "blackUserID", a field name copied from the
-// blacklist webhook. It must be "toUserID", as in the add friend webhooks.
-func TestKnownIssue_AgreeWebhookNamesRecipientBlackUserID(t *testing.T) {
+// The recipient was only sent as "blackUserID", a name copied from the blacklist webhook. It stays for services which read it.
+func TestRespondFriendApply_AgreeWebhooksNameTheRecipient(t *testing.T) {
 	f := newRelFixture(t)
 	f.srv.config.WebhooksConfig.BeforeAddFriendAgree = config.BeforeConfig{Enable: true, Timeout: 5}
 	f.srv.config.WebhooksConfig.AfterAddFriendAgree = config.AfterConfig{Enable: true, Timeout: 5}
@@ -532,8 +534,8 @@ func TestKnownIssue_AgreeWebhookNamesRecipientBlackUserID(t *testing.T) {
 		hooks := f.hook(command)
 		require.Len(t, hooks, 1)
 		require.Equal(t, "alice", hooks[0]["fromUserID"])
+		require.Equal(t, "bob", hooks[0]["toUserID"])
 		require.Equal(t, "bob", hooks[0]["blackUserID"])
-		require.NotContains(t, hooks[0], "toUserID")
 	}
 }
 
@@ -572,22 +574,33 @@ func TestDeleteFriend_StorageFailure(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. FindFriendsWithError is documented to fail when a friend does not exist, but it never does. So a user
-// can "delete" someone who is not a friend, and that person receives a notification. The calls must fail and send nothing.
-func TestKnownIssue_ChangingSomeoneWhoIsNotAFriendSucceeds(t *testing.T) {
-	t.Run("DeleteFriend", func(t *testing.T) {
-		f := newRelFixture(t)
-		_, err := f.srv.DeleteFriend(relAs("mallory"), &relation.DeleteFriendReq{OwnerUserID: "mallory", FriendUserID: "bob"})
-		require.NoError(t, err)
-		require.Equal(t, []relNotice{{constant.FriendDeletedNotification, "mallory", "bob"}}, f.notices())
-	})
-	t.Run("UpdateFriends", func(t *testing.T) {
-		f := newRelFixture(t)
-		_, err := f.srv.UpdateFriends(relAs("mallory"), &relation.UpdateFriendsReq{OwnerUserID: "mallory", FriendUserIDs: []string{"bob"}, IsPinned: wrapperspb.Bool(true)})
-		require.NoError(t, err)
-		require.Equal(t, []relNotice{{constant.FriendsInfoUpdateNotification, "mallory", "mallory"}}, f.notices())
-		require.EqualValues(t, 1, f.store.version("mallory").Version, "the friend list changed version although nothing changed")
-	})
+// Otherwise a user could "delete" someone who is not a friend, and that person would receive a notification.
+func TestChangingSomeoneWhoIsNotAFriendIsRefused(t *testing.T) {
+	for name, call := range map[string]func(f *relFixture) error{
+		"DeleteFriend": func(f *relFixture) error {
+			_, err := f.srv.DeleteFriend(relAs("mallory"), &relation.DeleteFriendReq{OwnerUserID: "mallory", FriendUserID: "bob"})
+			return err
+		},
+		"SetFriendRemark": func(f *relFixture) error {
+			_, err := f.srv.SetFriendRemark(relAs("mallory"), &relation.SetFriendRemarkReq{OwnerUserID: "mallory", FriendUserID: "bob", Remark: "x"})
+			return err
+		},
+		"UpdateFriends": func(f *relFixture) error {
+			_, err := f.srv.UpdateFriends(relAs("mallory"), &relation.UpdateFriendsReq{OwnerUserID: "mallory", FriendUserIDs: []string{"carol", "bob"}, IsPinned: wrapperspb.Bool(true)})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRelFixture(t)
+			f.befriend("mallory", "carol")
+			f.befriend("bob", "mallory") // the other direction does not count
+			version := f.store.version("mallory").Version
+			require.Equal(t, errs.RecordNotFoundError, relCode(t, call(f)))
+			require.Empty(t, f.notices())
+			require.Equal(t, version, f.store.version("mallory").Version)
+			require.False(t, f.store.friend("mallory", "carol").IsPinned)
+		})
+	}
 }
 
 func TestSetFriendRemark(t *testing.T) {
@@ -646,23 +659,16 @@ func TestSetFriendRemark_WebhookCanReplaceRemark(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The webhook is called before the permission check, so a user can make the server report a remark change
-// in someone else's name. The permission check must come first, as in the other calls.
-func TestKnownIssue_RemarkWebhookIsCalledForForbiddenRequest(t *testing.T) {
+func TestSetFriendRemark_ForbiddenRequestCallsNoWebhook(t *testing.T) {
 	f := newRelFixture(t)
 	f.mutual("alice", "bob")
 	f.srv.config.WebhooksConfig.BeforeSetFriendRemark = config.BeforeConfig{Enable: true, Timeout: 5}
 	_, err := f.srv.SetFriendRemark(relAs("mallory"), &relation.SetFriendRemarkReq{OwnerUserID: "alice", FriendUserID: "bob", Remark: "forged"})
 	require.Equal(t, errs.NoPermissionError, relCode(t, err))
-	hooks := f.hook(cbapi.CallbackBeforeSetFriendRemarkCommand)
-	require.Len(t, hooks, 1)
-	require.Equal(t, "alice", hooks[0]["ownerUserID"])
-	require.Equal(t, "forged", hooks[0]["remark"])
+	require.Empty(t, f.hook(cbapi.CallbackBeforeSetFriendRemarkCommand))
 }
 
-// KNOWN ISSUE, current behavior. The remark notification looks up the new version of the friend's list instead of the owner's, which is
-// the one that changed. friendVersion and friendVersionID must describe alice's friend list, version 2.
-func TestKnownIssue_RemarkNotificationHasNoVersion(t *testing.T) {
+func TestSetFriendRemark_NotificationHasVersionOfOwnersList(t *testing.T) {
 	f := newRelFixture(t)
 	f.mutual("alice", "bob")
 	_, err := f.srv.SetFriendRemark(relAs("alice"), &relation.SetFriendRemarkReq{OwnerUserID: "alice", FriendUserID: "bob", Remark: "boss"})
@@ -672,8 +678,8 @@ func TestKnownIssue_RemarkNotificationHasNoVersion(t *testing.T) {
 	f.tips(0, &tips)
 	require.Equal(t, "alice", tips.FromToUserID.FromUserID)
 	require.Equal(t, "bob", tips.FromToUserID.ToUserID)
-	require.Zero(t, tips.FriendVersion)
-	require.Empty(t, tips.FriendVersionID)
+	require.EqualValues(t, 2, tips.FriendVersion)
+	require.Equal(t, f.store.version("alice").ID.Hex(), tips.FriendVersionID)
 }
 
 func TestUpdateFriends_ChangesOnlyGivenFields(t *testing.T) {
@@ -810,13 +816,17 @@ func TestImportFriends_Rejected(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The user check counts distinct users and runs first, so a repeated ID or the owner's own ID is reported as
-// "user not found" (1004). The checks written for these cases are never reached; they must answer 1001 and 1301.
-func TestKnownIssue_ImportReportsRepeatedOrOwnIDAsUnknownUser(t *testing.T) {
-	for name, friends := range map[string][]string{"repeated": {"bob", "bob"}, "self": {"alice"}} {
+func TestImportFriends_RepeatedOrOwnID(t *testing.T) {
+	for name, tt := range map[string]struct {
+		friends []string
+		code    int
+	}{
+		"repeated": {[]string{"bob", "bob"}, errs.ArgsError},
+		"self":     {[]string{"alice"}, servererrs.CanNotAddYourselfError},
+	} {
 		f := newRelFixture(t)
-		_, err := f.srv.ImportFriends(relAs("imAdmin"), &relation.ImportFriendReq{OwnerUserID: "alice", FriendUserIDs: friends})
-		require.Equal(t, errs.RecordNotFoundError, relCode(t, err), name)
+		_, err := f.srv.ImportFriends(relAs("imAdmin"), &relation.ImportFriendReq{OwnerUserID: "alice", FriendUserIDs: tt.friends})
+		require.Equal(t, tt.code, relCode(t, err), name)
 		require.Empty(t, f.store.friends, name)
 	}
 }
@@ -832,19 +842,20 @@ func TestImportFriends_WebhookCanReplaceList(t *testing.T) {
 	require.Equal(t, []relNotice{{constant.FriendApplicationApprovedNotification, "carol", "alice"}}, f.notices())
 }
 
-// KNOWN ISSUE, current behavior. The list returned by the import webhook is stored without checking that the users exist, and reading a
-// friend list that contains an unknown user panics. One wrong ID makes the whole friend list unreadable. Unknown users must be rejected
-// on import and skipped when reading.
-func TestKnownIssue_UnknownUserFromImportWebhookBreaksFriendList(t *testing.T) {
-	f := newRelFixture(t)
-	f.srv.config.WebhooksConfig.BeforeImportFriends = config.BeforeConfig{Enable: true, Timeout: 5}
-	f.replies[cbapi.CallbackBeforeImportFriendsCommand] = `{"friendUserIDs":["bob","ghost"]}`
-	_, err := f.srv.ImportFriends(relAs("imAdmin"), &relation.ImportFriendReq{OwnerUserID: "alice", FriendUserIDs: []string{"bob"}})
-	require.NoError(t, err)
-	require.NotNil(t, f.store.friend("alice", "ghost"))
-	require.Panics(t, func() {
-		_, _ = f.srv.GetPaginationFriends(relAs("alice"), &relation.GetPaginationFriendsReq{UserID: "alice", Pagination: relPaging(1, 10)})
-	})
+func TestImportFriends_ListOfWebhookIsChecked(t *testing.T) {
+	for reply, code := range map[string]int{
+		`{"friendUserIDs":["bob","ghost"]}`: errs.RecordNotFoundError,
+		`{"friendUserIDs":["bob","bob"]}`:   errs.ArgsError,
+		`{"friendUserIDs":["alice"]}`:       servererrs.CanNotAddYourselfError,
+	} {
+		f := newRelFixture(t)
+		f.srv.config.WebhooksConfig.BeforeImportFriends = config.BeforeConfig{Enable: true, Timeout: 5}
+		f.replies[cbapi.CallbackBeforeImportFriendsCommand] = reply
+		_, err := f.srv.ImportFriends(relAs("imAdmin"), &relation.ImportFriendReq{OwnerUserID: "alice", FriendUserIDs: []string{"bob"}})
+		require.Equal(t, code, relCode(t, err), reply)
+		require.Empty(t, f.store.friends, reply)
+		require.Empty(t, f.notices(), reply)
+	}
 }
 
 func TestGetPaginationFriends(t *testing.T) {
