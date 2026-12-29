@@ -122,27 +122,36 @@ func TestChangeOnlineStatus_AtMost100PerRequest(t *testing.T) {
 	assert.Equal(t, want, got, "each change once, in order")
 }
 
-// KNOWN ISSUE, current behavior. A state change carries all platforms of the user, and each of them is reported as
-// "went online". Logging in on the phone calls AfterUserOnline for the web client again, and so does every renewal
-// (each 10 minutes). The connID is documented in the callback but always empty, because it is not passed on.
-func TestKnownIssue_OnlineCallbackRepeatsForOtherPlatformsWithoutConnID(t *testing.T) {
+// A state change carries all platforms of the user, but only the connection that changed is reported to the business
+// server, with its connection ID. Reporting the same state again is not a login.
+func TestChangeOnlineStatus_CallbacksOnlyForTheChangedConnection(t *testing.T) {
 	ws, _ := newGwWsServer(constant.DefalutNotKick)
 	hooks := newGwWebhook(t, ws)
 	rpc := &gwUserRPC{reqs: make(chan *pbuser.SetUserOnlineStatusReq, 10)}
 	ws.userClient = &rpcli.UserClient{UserClient: rpc}
-	loginGw(ws, "alice", constant.WebPlatformID, "w")
+	web, _ := loginGw(ws, "alice", constant.WebPlatformID, "w")
 	gwStates(ws.clients) // the web login was reported long ago
-	loginGw(ws, "alice", constant.IOSPlatformID, "i")
+	require.True(t, ws.clients.RecvSubChange("alice", nil))
+	ios, _ := loginGw(ws, "alice", constant.IOSPlatformID, "i")
+	ws.clients.DeleteClients("alice", []*Client{web})
 	go ws.ChangeOnlineStatus(1)
 
-	platforms := []any{}
-	for range 2 {
-		h := nextGw(t, hooks)
-		assert.Equal(t, cbapi.CallbackAfterUserOnlineCommand, h.command)
-		platforms = append(platforms, h.body["platform"])
-		assert.Equal(t, "", h.body["connID"])
-	}
-	assert.ElementsMatch(t, []any{"IOS", "Web"}, platforms, "should be IOS only")
+	status := nextGw(t, rpc.reqs).Status
+	require.Len(t, status, 3)
+	assert.Equal(t, []int32{5}, status[0].Online)
+	assert.Equal(t, []int32{5, 1}, status[1].Online, "the user service still gets all platforms")
+	assert.Equal(t, []int32{1}, status[2].Online)
+	assert.Equal(t, []int32{5}, status[2].Offline)
+
+	h := nextGw(t, hooks)
+	assert.Equal(t, cbapi.CallbackAfterUserOnlineCommand, h.command)
+	assert.Equal(t, "IOS", h.body["platform"])
+	assert.Equal(t, ios.ctx.GetConnID(), h.body["connID"])
+	h = nextGw(t, hooks)
+	assert.Equal(t, cbapi.CallbackAfterUserOfflineCommand, h.command)
+	assert.Equal(t, "Web", h.body["platform"])
+	assert.Equal(t, web.ctx.GetConnID(), h.body["connID"])
+	assert.Empty(t, hooks)
 }
 
 func TestWebhook_KickOffPayload(t *testing.T) {
@@ -160,18 +169,26 @@ func TestWebhook_KickOffPayload(t *testing.T) {
 	assert.Empty(t, hooks, "a disabled callback is not sent")
 }
 
-// KNOWN ISSUE, current behavior. webhooks.yml offers afterUserKickOff and the payload is built by
-// webhookAfterUserKickOff, but no code calls it: the business server is never told about kicked users.
-func TestKnownIssue_KickOffCallbackIsNeverSent(t *testing.T) {
+func TestKickOffCallback_SentForEveryKickedConnection(t *testing.T) {
 	ws, _ := newGwWsServer(constant.AllLoginButSameTermKick)
 	hooks := newGwWebhook(t, ws)
 	_, old := loginGw(ws, "alice", constant.IOSPlatformID, "1")
 	c, conn := loginGw(ws, "alice", constant.IOSPlatformID, "2")
 	require.True(t, old.isClosed())
+	h := nextGw(t, hooks)
+	assert.Equal(t, cbapi.CallbackAfterUserKickOffCommand, h.command)
+	assert.Equal(t, "alice", h.body["userID"])
+	assert.Equal(t, "IOS", h.body["platform"])
+	assert.Equal(t, "op-1", h.body["operationID"])
+
 	require.NoError(t, ws.KickUserConn(c))
 	require.True(t, conn.isClosed())
+	assert.Equal(t, "op-2", nextGw(t, hooks).body["operationID"])
 
-	// The callback queue keeps order, so a callback sent now arrives after any that the kicks had queued.
-	ws.webhookAfterUserOffline(context.Background(), &ws.msgGatewayConfig.WebhooksConfig.AfterUserOffline, "marker", 1, "")
-	assert.Equal(t, "marker", nextGw(t, hooks).body["userID"], "two kick callbacks should come first")
+	// A client that leaves by itself was not kicked.
+	c, _ = loginGw(ws, "bob", constant.IOSPlatformID, "3")
+	c.close()
+	drainGwUnregister(ws)
+	time.Sleep(50 * time.Millisecond)
+	assert.Empty(t, hooks)
 }
