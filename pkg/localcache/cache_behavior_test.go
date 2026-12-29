@@ -91,17 +91,42 @@ func TestCache_AnyValue(t *testing.T) {
 	assert.Zero(t, v)
 }
 
-// KNOWN ISSUE, current behavior. WithLocalDisable is a copy of WithLinkDisable: it switches off the links, and the
-// values are still cached. Nothing uses the option at present.
-func TestKnownIssue_LocalDisableStillCaches(t *testing.T) {
+func TestCache_LocalDisableAlwaysLoads(t *testing.T) {
 	c := New[string](WithLocalDisable())
-	cacheGet(t, c, "a", "1")
-	assert.Equal(t, "1", cacheGet(t, c, "a", "2"), "should be 2")
+	assert.Equal(t, "1", cacheGet(t, c, "a", "1"))
+	assert.Equal(t, "2", cacheGet(t, c, "a", "2"))
 }
 
-// KNOWN ISSUE, current behavior. Stop does not check whether there is a local cache. Nothing calls it at present.
-func TestKnownIssue_StopPanicsWithoutLocalCache(t *testing.T) {
-	assert.Panics(t, New[string](WithLocalSlotNum(0)).Stop)
+// The error of a request that was cancelled or ran out of time must not be given to everybody else.
+func TestCache_ErrorOfACancelledRequestIsNotKept(t *testing.T) {
+	for _, opts := range [][]Option{nil, {WithLocalSlotNum(1), WithExpirationEvict()}} {
+		c := New[string](append(opts, WithLocalFailedTTL(time.Hour))...)
+		ctx, cancel := context.WithCancel(bgCache)
+		_, err := c.Get(ctx, "a", func(ctx context.Context) (string, error) { cancel(); return "", ctx.Err() })
+		assert.Equal(t, context.Canceled, err, "the caller sees the original error")
+		assert.Equal(t, "ok", cacheGet(t, c, "a", "ok"))
+		assert.Equal(t, "ok", cacheGet(t, c, "a", "not loaded again"))
+	}
+}
+
+func TestCache_WaitingRequestLoadsAfterACancelledOne(t *testing.T) {
+	c := New[string](WithLocalFailedTTL(time.Hour))
+	ctx, cancel := context.WithCancel(bgCache)
+	loading, got := make(chan struct{}), make(chan string)
+	go func() {
+		<-loading
+		go func() { time.Sleep(10 * time.Millisecond); cancel() }()
+		v, _ := c.Get(bgCache, "a", func(context.Context) (string, error) { return "ok", nil })
+		got <- v
+	}()
+	_, err := c.Get(ctx, "a", func(ctx context.Context) (string, error) { close(loading); <-ctx.Done(); return "", ctx.Err() })
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, "ok", <-got)
+}
+
+func TestCache_StopWithoutLocalCache(t *testing.T) {
+	assert.NotPanics(t, New[string](WithLocalSlotNum(0)).Stop)
+	assert.NotPanics(t, New[string]().Stop)
 }
 
 var cacheTopics = func() *config.LocalCache {

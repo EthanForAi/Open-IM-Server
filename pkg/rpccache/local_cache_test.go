@@ -181,14 +181,14 @@ func TestLocalCache_DisabledAlwaysAsks(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. An error is cached whatever its reason. When one request is cancelled while it
-// loads a group, everybody else gets "context canceled" for the same group until failedExpire (5 seconds by
-// default) has passed: messages to the group are refused. Only "not found" should be cached.
-func TestKnownIssue_CancelledRequestFailsTheOthers(t *testing.T) {
+func TestLocalCache_CancelledRequestDoesNotFailTheOthers(t *testing.T) {
 	rpc := newCacheRPC()
 	_, rdb := newPubsubRedis(t)
 	c := newLocalCaches(rpc, testLocalCache(), rdb)
-	rpc.on("getGroupInfoCache", func(ctx context.Context, _, _ proto.Message) error { return ctx.Err() })
+	rpc.on("getGroupInfoCache", func(ctx context.Context, _, resp proto.Message) error {
+		resp.(*group.GetGroupInfoCacheResp).GroupInfo = &sdkws.GroupInfo{GroupID: "g"}
+		return ctx.Err()
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := c.group.GetGroupInfo(ctx, "g")
