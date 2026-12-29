@@ -612,17 +612,26 @@ func TestSetGroupMemberInfo_OperatorWithUnknownRole(t *testing.T) {
 	e.requireUntouched()
 }
 
-// KNOWN ISSUE, current behavior. An owner may not step down, to prevent a group without owner, but an app admin can
-// demote him. After that the group can not be changed, transferred by its owner or dismissed any more, because all of
-// them look up the owner first. It should be rejected, TransferGroupOwner is the way to replace an owner.
-func TestKnownIssue_AppAdminCanLeaveGroupWithoutOwner(t *testing.T) {
-	e := newGroupEnv(t)
-	require.NoError(t, envSetMember(e, envAdmin, envRole(envGroup, "owner", constant.GroupOrdinaryUsers)))
-	require.EqualValues(t, constant.GroupOrdinaryUsers, e.role("owner"))
-	_, err := e.s.DismissGroup(asUser(envAdmin), &pbgroup.DismissGroupReq{GroupID: envGroup})
-	requireEnvCode(t, codeNotFound, err)
-	requireEnvCode(t, codeNotFound, envInfoChange{name: envPtr("n")}.apply(e, envAdmin, "ex"))
-	requireEnvCode(t, codeNotFound, envKick("member1")(e, envAdmin))
+// A group without owner can not be changed or dismissed any more. TransferGroupOwner is the way to replace him.
+func TestSetGroupMemberInfo_AppAdminCannotDemoteTheOwner(t *testing.T) {
+	for name, joined := range map[string]bool{"app admin outside the group": false, "app admin in the group": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newGroupEnv(t)
+			if joined {
+				e.db.members = append(e.db.members, &model.GroupMember{GroupID: envGroup, UserID: envAdmin, RoleLevel: constant.GroupOrdinaryUsers})
+			}
+			for _, role := range []int32{constant.GroupOrdinaryUsers, constant.GroupAdmin} {
+				requireEnvCode(t, codeArgs, envSetMember(e, envAdmin, envRole(envGroup, "member1", constant.GroupAdmin), envRole(envGroup, "owner", role)))
+			}
+			require.EqualValues(t, constant.GroupOwner, e.role("owner"))
+			require.EqualValues(t, constant.GroupOrdinaryUsers, e.role("member1"))
+			e.requireUntouched()
+
+			require.NoError(t, envSetMember(e, envAdmin, envNickname(envGroup, "owner"), envRole(envGroup, "admin1", constant.GroupOrdinaryUsers)))
+			require.NotEmpty(t, e.db.member(envGroup, "owner").Nickname)
+			require.EqualValues(t, constant.GroupOrdinaryUsers, e.role("admin1"))
+		})
+	}
 }
 
 // A failed lookup or write must be reported, and nobody may be told about a change that did not happen.

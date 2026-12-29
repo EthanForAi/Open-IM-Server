@@ -1783,6 +1783,16 @@ func (g *groupServer) SetGroupMemberInfo(ctx context.Context, req *pbgroup.SetGr
 		default:
 			return nil, errs.ErrArgs.WrapMsg("user not in group")
 		}
+		for _, dbMember := range dbMembers {
+			if dbMember.RoleLevel != constant.GroupOwner {
+				continue
+			}
+			for _, member := range members {
+				if member.UserID == dbMember.UserID && member.RoleLevel != nil {
+					return nil, errs.ErrArgs.WrapMsg("can not change the role level of the group owner, transfer the group instead")
+				}
+			}
+		}
 	}
 
 	for i := 0; i < len(req.Members); i++ {
