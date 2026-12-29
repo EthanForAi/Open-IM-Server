@@ -208,16 +208,13 @@ func TestPush_CountsFailuresOfEveryGroup(t *testing.T) {
 	require.ErrorContains(t, err, "device is gone")
 }
 
-// KNOWN ISSUE, current behavior.
-// The error must say why sending failed. The reasons of the last group are dropped, and with up to
-// 400 messages the last group is the only one.
-func TestKnownIssue_ReasonOfAFailedSendIsLost(t *testing.T) {
+func TestPush_ErrorNamesTheReasonOfAFailedSend(t *testing.T) {
 	f, vendor, c := newFcmFixture(t)
 	vendor.bad = "dead"
 	c.tokens["alice"] = map[int]string{constant.IOSPlatformID: "dead-1"}
 	err := f.Push(context.Background(), []string{"alice"}, "t", "c", &options.Opts{})
-	require.ErrorContains(t, err, "1 message send failed;send err:;message err:")
-	require.NotContains(t, err.Error(), "device is gone")
+	require.ErrorContains(t, err, "1 message send failed;")
+	require.ErrorContains(t, err, "device is gone")
 }
 
 func TestNewClient_RejectsUnusableCredentials(t *testing.T) {

@@ -97,29 +97,29 @@ func (f *Fcm) Push(ctx context.Context, userIDs []string, title, content string,
 	var messages []*messaging.Message
 	var sendErrBuilder strings.Builder
 	var msgErrBuilder strings.Builder
+	send := func() {
+		response, err := f.fcmMsgCli.SendEach(ctx, messages)
+		if err != nil {
+			Fail = Fail + len(messages)
+			// Record push error
+			sendErrBuilder.WriteString(err.Error())
+			sendErrBuilder.WriteByte('.')
+			return
+		}
+		Success = Success + response.SuccessCount
+		Fail = Fail + response.FailureCount
+		// Record message error
+		for i := range response.Responses {
+			if !response.Responses[i].Success {
+				msgErrBuilder.WriteString(response.Responses[i].Error.Error())
+				msgErrBuilder.WriteByte('.')
+			}
+		}
+	}
 	for userID, personTokens := range allTokens {
 		apns := &messaging.APNSConfig{Payload: &messaging.APNSPayload{Aps: &messaging.Aps{Sound: opts.IOSPushSound}}}
-		messageCount := len(messages)
-		if messageCount >= SinglePushCountLimit {
-			response, err := f.fcmMsgCli.SendEach(ctx, messages)
-			if err != nil {
-				Fail = Fail + messageCount
-				// Record push error
-				sendErrBuilder.WriteString(err.Error())
-				sendErrBuilder.WriteByte('.')
-			} else {
-				Success = Success + response.SuccessCount
-				Fail = Fail + response.FailureCount
-				if response.FailureCount != 0 {
-					// Record message error
-					for i := range response.Responses {
-						if !response.Responses[i].Success {
-							msgErrBuilder.WriteString(response.Responses[i].Error.Error())
-							msgErrBuilder.WriteByte('.')
-						}
-					}
-				}
-			}
+		if len(messages) >= SinglePushCountLimit {
+			send()
 			messages = messages[0:0]
 		}
 		if opts.IOSBadgeCount {
@@ -154,15 +154,8 @@ func (f *Fcm) Push(ctx context.Context, userIDs []string, title, content string,
 			messages = append(messages, temp)
 		}
 	}
-	messageCount := len(messages)
-	if messageCount > 0 {
-		response, err := f.fcmMsgCli.SendEach(ctx, messages)
-		if err != nil {
-			Fail = Fail + messageCount
-		} else {
-			Success = Success + response.SuccessCount
-			Fail = Fail + response.FailureCount
-		}
+	if len(messages) > 0 {
+		send()
 	}
 	if Fail != 0 {
 		return errs.New(fmt.Sprintf("%d message send failed;send err:%s;message err:%s",
