@@ -8,9 +8,11 @@ import (
 	"github.com/openimsdk/protocol/constant"
 	pbgroup "github.com/openimsdk/protocol/group"
 	"github.com/openimsdk/protocol/sdkws"
+	"github.com/openimsdk/protocol/wrapperspb"
 	"github.com/openimsdk/tools/errs"
 	"github.com/stretchr/testify/require"
 
+	"github.com/openimsdk/open-im-server/v3/pkg/callbackstruct"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/model"
 )
 
@@ -164,6 +166,56 @@ func TestKnownIssue_GroupCreatedTipsOnlyListTheOwner(t *testing.T) {
 	require.EqualValues(t, 3, tips.Group.MemberCount)
 	require.Len(t, tips.MemberList, 1)
 	require.Equal(t, "stranger1", tips.MemberList[0].UserID)
+}
+
+// The SDK puts the conversation id, which contains the group id, into SQL statements.
+func TestCreateGroup_ChosenGroupID(t *testing.T) {
+	for _, id := range []string{"g'1", `g"1`, "g`1", "g;1", `g\1`, "g 1", " g1", "g1 ", "g\t1", "g\n1", "g\r1", "g\v1", "g\x001", "g\x1b1", "g\x7f1",
+		"g\u00851", "g\u00a01", "g\u20281", "g\u30001", " ", `x" (a); DELETE FROM local_friends; --`} {
+		t.Run(fmt.Sprintf("rejects %q", id), func(t *testing.T) {
+			e := newGroupEnv(t)
+			req := envCreateReq()
+			req.GroupInfo.GroupID = id
+			_, err := e.s.CreateGroup(asUser("stranger1"), req)
+			requireEnvCode(t, codeArgs, err)
+			require.Nil(t, e.db.group(id))
+			e.requireUntouched()
+		})
+	}
+	for _, id := range []string{"1", "1234567890", "Team-A_1.x@corp#2:3", "\u7fa4\u7ec4\u4e00", "\u00e9quipe", "\U0001f600", "b7f1c0de-0000-4000-8000-0123456789ab", "a/b+c="} {
+		t.Run(fmt.Sprintf("accepts %q", id), func(t *testing.T) {
+			e := newGroupEnv(t)
+			req := envCreateReq()
+			req.GroupInfo.GroupID = id
+			resp, err := e.s.CreateGroup(asUser("stranger1"), req)
+			require.NoError(t, err)
+			require.Equal(t, id, resp.GroupInfo.GroupID)
+			require.Len(t, e.db.userIDs(id), 3)
+		})
+	}
+}
+
+func TestCreateGroup_GroupIDFromWebhookIsCheckedToo(t *testing.T) {
+	e := newGroupEnv(t)
+	e.useWebhooks(map[string]string{callbackstruct.CallbackBeforeCreateGroupCommand: `{"groupID":"g 1"}`})
+	e.cfg.WebhooksConfig.BeforeCreateGroup = envBefore
+	requireEnvCode(t, codeArgs, envCreate(e))
+	e.requireUntouched()
+}
+
+// Groups which got such an id before it was forbidden can be used as before.
+func TestGroupWithForbiddenIDStillWorks(t *testing.T) {
+	const id = "it's; mine"
+	e := newGroupEnv(t)
+	e.addGroup(id, map[string]int32{"owner": constant.GroupOwner, "member1": constant.GroupOrdinaryUsers})
+	_, err := e.s.InviteUserToGroup(asUser("owner"), &pbgroup.InviteUserToGroupReq{GroupID: id, InvitedUserIDs: []string{"stranger1"}})
+	require.NoError(t, err)
+	_, err = e.s.SetGroupInfoEx(asUser("owner"), &pbgroup.SetGroupInfoExReq{GroupID: id, GroupName: wrapperspb.String("renamed")})
+	require.NoError(t, err)
+	require.Equal(t, "renamed", e.db.group(id).GroupName)
+	_, err = e.s.QuitGroup(asUser("member1"), &pbgroup.QuitGroupReq{GroupID: id})
+	require.NoError(t, err)
+	require.Equal(t, []string{"owner", "stranger1"}, e.db.userIDs(id))
 }
 
 func TestInviteUserToGroup_JoinsDirectly(t *testing.T) {

@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/openimsdk/protocol/constant"
 	pbconv "github.com/openimsdk/protocol/conversation"
@@ -174,8 +175,22 @@ func (g *groupServer) IsNotFound(err error) bool {
 	return errs.ErrRecordNotFound.Is(specialerror.ErrCode(errs.Unwrap(err)))
 }
 
+// checkNewGroupID rejects characters which are not safe in a new group ID. The conversation ID contains the group ID, and
+// the client SDK builds table and index names of its SQL statements from it. Groups that exist already are not checked.
+func checkNewGroupID(groupID string) error {
+	for _, r := range groupID {
+		if strings.ContainsRune("'\"`;\\", r) || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return errs.ErrArgs.WrapMsg("groupID must not contain quotes, semicolons, backslashes, whitespace or control characters")
+		}
+	}
+	return nil
+}
+
 func (g *groupServer) GenGroupID(ctx context.Context, groupID *string) error {
 	if *groupID != "" {
+		if err := checkNewGroupID(*groupID); err != nil {
+			return err
+		}
 		_, err := g.db.TakeGroup(ctx, *groupID)
 		if err == nil {
 			return servererrs.ErrGroupIDExisted.WrapMsg("group id existed " + *groupID)
