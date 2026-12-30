@@ -23,8 +23,12 @@ func filterBeforeMsg(msg *pbchat.SendMsgReq, before *config.BeforeConfig) bool {
 }
 
 func filterMsg(msg *pbchat.SendMsgReq, attentionIds []string, deniedTypes []int32) bool {
-	// According to the attentionIds configuration, only some users are sent
-	if len(attentionIds) != 0 && !datautil.Contain(msg.MsgData.RecvID, attentionIds...) {
+	// According to the attentionIds configuration, only some users or groups are sent
+	receiverID := msg.MsgData.RecvID
+	if msg.MsgData.SessionType == constant.ReadGroupChatType {
+		receiverID = msg.MsgData.GroupID
+	}
+	if len(attentionIds) != 0 && !datautil.Contain(receiverID, attentionIds...) {
 		return false
 	}
 
