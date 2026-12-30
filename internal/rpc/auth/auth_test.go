@@ -463,10 +463,9 @@ func TestMultiLoginPolicy_NotKickLimitsTokensPerPlatform(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// KNOWN ISSUE, current behavior. Over the limit, the server kicks whichever token the map returns first, so a session from a moment ago may
-// be ended while the oldest one stays. The oldest token must be kicked.
-func TestKnownIssue_LoginLimitKicksRandomTokenInsteadOfOldest(t *testing.T) {
-	for range 200 {
+// Over the limit, the oldest session ends and newer ones stay.
+func TestMultiLoginPolicy_OverTheLimitKicksTheOldestToken(t *testing.T) {
+	for range 50 { // the tokens come from a map, in a different order each time
 		f := newAutFixture(t, constant.DefalutNotKick, 2)
 		sign := func(age time.Duration) string {
 			claims := tokenverify.BuildClaims("alice", autIOS, autExpireDays)
@@ -477,12 +476,9 @@ func TestKnownIssue_LoginLimitKicksRandomTokenInsteadOfOldest(t *testing.T) {
 		}
 		oldest, newer := sign(time.Hour), sign(time.Minute)
 		f.login("alice", autIOS)
-		if f.state("alice", autIOS, newer) == constant.KickedToken {
-			require.Equal(t, constant.NormalToken, f.state("alice", autIOS, oldest))
-			return
-		}
+		require.Equal(t, constant.KickedToken, f.state("alice", autIOS, oldest))
+		require.Equal(t, constant.NormalToken, f.state("alice", autIOS, newer))
 	}
-	t.Fatal("the oldest token was kicked every time, the issue seems to be fixed")
 }
 
 // maxNumOneEnd is also 0 when the setting is missing.

@@ -273,6 +273,9 @@ func (d relFriendDB) FindOwnerFriends(_ context.Context, owner string, p paginat
 }
 
 func (d relFriendDB) FindFriendUserID(_ context.Context, friend string) ([]string, error) {
+	if err := d.err("friend.FindFriendUserID"); err != nil {
+		return nil, err
+	}
 	var owners []string
 	for _, f := range d.sorted(func(f *model.Friend) bool { return f.FriendUserID == friend }) {
 		owners = append(owners, f.OwnerUserID)

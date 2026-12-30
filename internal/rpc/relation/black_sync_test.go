@@ -337,7 +337,7 @@ func TestNotificationUserInfoUpdate_Failures(t *testing.T) {
 	})
 	t.Run("friend list unavailable", func(t *testing.T) {
 		f := newRelFixture(t)
-		f.failOn("cache.GetFriendIDs:alice")
+		f.failOn("friend.FindFriendUserID")
 		_, err := f.srv.NotificationUserInfoUpdate(relAs("alice"), &relation.NotificationUserInfoUpdateReq{UserID: "alice"})
 		require.ErrorIs(t, err, errRelStorage)
 	})
@@ -354,10 +354,8 @@ func TestNotificationUserInfoUpdate_Failures(t *testing.T) {
 	})
 }
 
-// KNOWN ISSUE, current behavior. After alice deletes bob, bob still has alice in his list, but the update goes to the users in alice's list
-// only. Bob keeps seeing her old nickname and picture. The users who have alice as a friend must be updated; FindFriendUserID returns
-// them and is not used anywhere.
-func TestKnownIssue_ProfileChangeDoesNotReachOneSidedFriend(t *testing.T) {
+// After alice deletes bob, bob still has alice in his list and has to see her new nickname and picture.
+func TestNotificationUserInfoUpdate_ReachesOneSidedFriends(t *testing.T) {
 	f := newRelFixture(t)
 	f.mutual("alice", "bob")
 	_, err := f.srv.DeleteFriend(relAs("alice"), &relation.DeleteFriendReq{OwnerUserID: "alice", FriendUserID: "bob"})
@@ -365,9 +363,9 @@ func TestKnownIssue_ProfileChangeDoesNotReachOneSidedFriend(t *testing.T) {
 	before := f.store.version("bob").Version
 	_, err = f.srv.NotificationUserInfoUpdate(relAs("alice"), &relation.NotificationUserInfoUpdateReq{UserID: "alice"})
 	require.NoError(t, err)
-	require.Equal(t, []relNotice{{constant.FriendDeletedNotification, "alice", "bob"}}, f.notices())
+	require.Equal(t, []relNotice{{constant.FriendDeletedNotification, "alice", "bob"}, {constant.FriendInfoUpdatedNotification, "alice", "bob"}}, f.notices())
 	require.NotNil(t, f.store.friend("bob", "alice"))
-	require.Equal(t, before, f.store.version("bob").Version)
+	require.Equal(t, before+1, f.store.version("bob").Version)
 }
 
 func TestFriendNotification_SkippedWhenRequestCannotBeRead(t *testing.T) {

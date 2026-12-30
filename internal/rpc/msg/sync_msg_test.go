@@ -125,16 +125,14 @@ func TestPullMessageBySeqs_OneBadRangeDoesNotStopTheOthers(t *testing.T) {
 	require.True(t, errs.ErrNoPermission.Is(err), "%v", err)
 }
 
-// One conversation that can not be read does not fail the request. The client sees that it is missing and asks again.
+// After a successful pull the client treats the whole range as synced, so a failure has to be reported.
 func TestPullMessageBySeqs_DatabaseFailure(t *testing.T) {
 	h := newReadMT(t)
 	h.put("n_g1", mtGroupMsg("olga", "note"))
 	h.failWith("GetMessageBySeqs")
-	resp, err := h.s.PullMessageBySeqs(h.ctx("bob"), pullReq("bob", sdkws.PullOrder_PullOrderAsc,
+	_, err := h.s.PullMessageBySeqs(h.ctx("bob"), pullReq("bob", sdkws.PullOrder_PullOrderAsc,
 		&sdkws.SeqRange{ConversationID: "n_g1", Begin: 1, End: 1, Num: 1}, &sdkws.SeqRange{ConversationID: mtGroup, Begin: 1, End: 1, Num: 1}))
-	require.NoError(t, err)
-	require.Empty(t, resp.Msgs)
-	require.Empty(t, resp.NotificationMsgs)
+	require.Error(t, err)
 }
 
 func TestPullMessageBySeqs_MissingMessagesAreMarkedDeleted(t *testing.T) {
@@ -158,10 +156,8 @@ func (c *mtSeqCounter) GetMsgBySeqs(ctx context.Context, userID, id string, seqs
 	return c.CommonMsgDatabase.GetMsgBySeqs(ctx, userID, id, seqs)
 }
 
-// KNOWN ISSUE, current behavior. For notifications num is ignored and a list with every number of the range is built
-// before the range is compared with the existing seqs. One request with a huge range can use up the memory of the
-// service. The range should be limited to the maximum seq first, as it is for chat messages.
-func TestKnownIssue_NotificationRangeIsNotLimited(t *testing.T) {
+// The range comes from the client. Only seqs up to the maximum are built and looked up.
+func TestPullMessageBySeqs_NotificationRangeIsLimited(t *testing.T) {
 	h := newMT(t)
 	h.put("n_alice_bob", mtSingleMsg("alice", "bob", "note"))
 	counter := &mtSeqCounter{CommonMsgDatabase: h.s.MsgDatabase}
@@ -169,7 +165,7 @@ func TestKnownIssue_NotificationRangeIsNotLimited(t *testing.T) {
 	resp, err := h.s.PullMessageBySeqs(h.ctx("bob"), pullReq("bob", sdkws.PullOrder_PullOrderAsc, &sdkws.SeqRange{ConversationID: "n_alice_bob", Begin: 1, End: 100000, Num: 1}))
 	require.NoError(t, err)
 	require.Len(t, resp.NotificationMsgs["n_alice_bob"].Msgs, 1)
-	require.Equal(t, 100000, counter.asked)
+	require.Equal(t, 1, counter.asked)
 }
 
 func TestGetSeqMessage(t *testing.T) {

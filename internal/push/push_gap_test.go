@@ -584,10 +584,8 @@ func TestKnownIssue_AnyUserCanDeleteAnotherUsersPushToken(t *testing.T) {
 	require.Equal(t, "alice", db.userID)
 }
 
-// KNOWN ISSUE, current behavior.
-// An @ message without a custom title should be announced as "[@TEXT]". The title and the text are
-// empty, so the phone shows a blank notification or none at all.
-func TestKnownIssue_AtMessageHasAnEmptyOfflinePush(t *testing.T) {
+// An @ message without a custom title is announced as "[@TEXT]".
+func TestOfflinePush_AtMessageHasATitle(t *testing.T) {
 	m := singleMsg(nil)
 	m.ContentType, m.Content = constant.AtText, []byte(`{"text":"@bob hi","atUserList":["bob"]}`)
 	vendor := &gapVendor{}
@@ -595,12 +593,12 @@ func TestKnownIssue_AtMessageHasAnEmptyOfflinePush(t *testing.T) {
 	f.h.offlinePusher = vendor
 	f.handle(t, m)
 	require.Equal(t, 1, vendor.calls)
-	require.Empty(t, vendor.title+vendor.content)
+	require.Equal(t, "[@TEXT]", vendor.title)
 
 	vendor = &gapVendor{}
 	gapHandleOffline(t, vendor, m, []string{"bob"})
 	require.Equal(t, 1, vendor.calls)
-	require.Empty(t, vendor.title+vendor.content)
+	require.Equal(t, "[@TEXT]", vendor.title)
 }
 
 // KNOWN ISSUE, current behavior.

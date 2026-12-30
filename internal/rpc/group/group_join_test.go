@@ -559,22 +559,20 @@ func TestJoinGroup_DependencyFails(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. JoinGroup does not check that the joining user (InviterUserID) is the operator, and
-// /group/join_group passes it on unchecked. Any user can put anybody into a group that is open to everyone, or apply
-// in the name of somebody else. It should answer ErrNoPermission unless the operator is that user or an app admin.
-func TestKnownIssue_JoinGroupInTheNameOfSomebodyElse(t *testing.T) {
+// Only the user or an app admin can join or apply.
+func TestJoinGroup_NotInTheNameOfSomebodyElse(t *testing.T) {
 	t.Run("becomes a member", func(t *testing.T) {
 		e := newGroupEnv(t)
 		e.db.group(envGroup).NeedVerification = constant.Directly
 		_, err := e.s.JoinGroup(asUser("stranger2"), envJoinReq())
-		require.NoError(t, err)
-		require.NotNil(t, e.db.member(envGroup, "stranger1"))
+		require.True(t, errs.ErrNoPermission.Is(err), err)
+		require.Nil(t, e.db.member(envGroup, "stranger1"))
 	})
 	t.Run("applies", func(t *testing.T) {
 		e := newGroupEnv(t)
 		_, err := e.s.JoinGroup(asUser("stranger2"), envJoinReq())
-		require.NoError(t, err)
-		require.NotNil(t, e.db.request(envGroup, "stranger1"))
+		require.True(t, errs.ErrNoPermission.Is(err), err)
+		require.Nil(t, e.db.request(envGroup, "stranger1"))
 	})
 }
 

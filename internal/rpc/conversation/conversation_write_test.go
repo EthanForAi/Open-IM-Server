@@ -617,16 +617,15 @@ func TestClearUserConversationMsg_Failure(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The minimum sequence is written without comparing it with the current one. A user who
-// cleared the history up to 100 sees messages 51 to 100 again after the task ran. The minimum must never go back.
-func TestKnownIssue_MessageDestructBringsClearedMessagesBack(t *testing.T) {
+// A user who cleared the history up to 100 must not see messages 51 to 100 again after the task ran.
+func TestMessageDestruct_KeepsClearedMessagesHidden(t *testing.T) {
 	h := newConvHarness(t, nil)
 	h.db.random = []*model.Conversation{{OwnerUserID: "alice", ConversationID: "c", MinSeq: 101, IsMsgDestruct: true, MsgDestructTime: 7 * 86400}}
 	h.msgs.seqByTime = map[string]int64{"c": 50}
 	_, err := h.ClearUserConversationMsg(context.Background(), &pbconversation.ClearUserConversationMsgReq{Timestamp: convNow, Limit: 1})
 	require.NoError(t, err)
-	require.Equal(t, []convSeqWrite{{"c", []string{"alice"}, 51}}, h.msgs.minWrites)
-	require.Equal(t, int64(51), h.db.updates[0].fields["min_seq"])
+	require.Empty(t, h.msgs.minWrites)
+	require.NotContains(t, h.db.updates[0].fields, "min_seq")
 }
 
 // ---- deletion ----

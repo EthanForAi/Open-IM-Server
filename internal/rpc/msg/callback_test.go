@@ -217,15 +217,14 @@ func TestWebhookAfterSendSingle_AttentionIDs(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. config/webhooks.yml says attentionIds of afterSendGroupMsg are group IDs, but the
-// filter compares them with RecvID, which is empty for group messages. So the callback is never sent for watched groups.
-func TestKnownIssue_AttentionIDsNeverMatchGroups(t *testing.T) {
+// attentionIds of afterSendGroupMsg are group IDs.
+func TestWebhook_AttentionIDsMatchGroups(t *testing.T) {
 	h := newMT(t)
 	hook := h.startHook(nil)
 	h.s.config.WebhooksConfig.AfterSendGroupMsg = config.AfterConfig{Enable: true, Timeout: 5, AttentionIds: []string{"g1"}}
 	_, err := h.s.SendMsg(h.ctx("alice"), groupReq("alice"))
 	require.NoError(t, err)
-	require.Empty(t, h.called(hook, cbapi.CallbackAfterSendGroupMsgCommand))
+	require.Len(t, h.called(hook, cbapi.CallbackAfterSendGroupMsgCommand), 1)
 }
 
 func TestWebhookBeforeMsgModify_ReplacesFields(t *testing.T) {

@@ -433,10 +433,8 @@ func TestSendMsg_OnlyAtTextMarksConversations(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The background context has neither a user nor admin rights, so the conversation
-// service refuses to mark anybody, and "somebody mentioned you" is never saved. It should use WithTempAdmin like the
-// check of the receive option does.
-func TestKnownIssue_MentionIsNotSavedForLackOfPermission(t *testing.T) {
+// The conversations belong to the mentioned members, the sender has no access to them.
+func TestMention_IsSavedForOtherMembers(t *testing.T) {
 	h := newMT(t)
 	h.world.atSignal = make(chan struct{}, 4)
 	s := h.s
@@ -446,5 +444,5 @@ func TestKnownIssue_MentionIsNotSavedForLackOfPermission(t *testing.T) {
 	s.GroupLocalCache = newMTGroupCache(open)
 	s.setConversationAtInfo(h.ctx("alice"), atMsg("bob"))
 	require.Len(t, h.world.atSignal, 1, "the service was asked")
-	require.Empty(t, h.world.atCalls, "and refused")
+	require.Len(t, h.world.atCalls, 1, "and accepted")
 }

@@ -264,6 +264,7 @@ func TestMarkConversationAsRead_GroupAndNotificationAccount(t *testing.T) {
 			h.s.config.WebhooksConfig.AfterSingleMsgRead = config.AfterConfig{Enable: true, Timeout: 5}
 			h.s.config.WebhooksConfig.AfterGroupMsgRead = config.AfterConfig{Enable: true, Timeout: 5}
 			h.world.addConv("bob", &pbconv.Conversation{ConversationID: "sn_bob_system", ConversationType: constant.NotificationChatType, UserID: "system"})
+			h.store.convMax["sn_bob_system"] = 3
 			h.store.userRead[mtKey(tt.id, "bob")] = 1
 			for _, upTo := range []int64{3, 2} { // the second request is late
 				_, err := h.s.MarkConversationAsRead(h.ctx("bob"), &pbmsg.MarkConversationAsReadReq{UserID: "bob", ConversationID: tt.id, HasReadSeq: upTo})
@@ -311,18 +312,14 @@ func TestMarkConversationAsRead_Refused(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. Unlike the two other requests this one does not compare the position with the maximum
-// seq. The position ends up in the future, so new messages never count as unread. In a single chat the server also
-// builds a list with every number in between, so one request with a huge number can use up the memory of the service.
-func TestKnownIssue_MarkConversationAsReadAcceptsSeqAboveMax(t *testing.T) {
+// A position in the future would keep new messages from counting as unread, and the server builds a list with
+// every number in between.
+func TestMarkConversationAsRead_SeqAboveMaxIsRefused(t *testing.T) {
 	h := newReadMT(t)
 	_, err := h.s.MarkConversationAsRead(h.ctx("bob"), &pbmsg.MarkConversationAsReadReq{UserID: "bob", ConversationID: mtSingle, HasReadSeq: 5000})
-	require.NoError(t, err)
-	require.Equal(t, int64(5000), h.store.readSeq(mtSingle, "bob"))
-	require.Contains(t, h.store.written(), "DropCache si_alice_bob 5000")
-	notes := h.notifications(constant.HasReadReceipt)
-	require.Len(t, notes, 1)
-	require.Len(t, mtTips[sdkws.MarkAsReadTips](t, notes[0]).Seqs, 5000)
+	require.True(t, errs.ErrArgs.Is(err), err)
+	require.Empty(t, h.store.written())
+	require.Empty(t, h.notifications(constant.HasReadReceipt))
 }
 
 func TestMsgNotificationSender(t *testing.T) {

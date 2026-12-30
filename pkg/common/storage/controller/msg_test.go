@@ -616,15 +616,13 @@ func TestMsgTransfer_ReadSeqs(t *testing.T) {
 	require.ErrorIs(t, db.SetHasReadSeqToDB(ctx0, "c", map[string]int64{"alice": 3}), errCtrl)
 }
 
-// KNOWN ISSUE, current behavior.
-// A member who was kicked or left may only read up to the own max seq. GetLastMessage checks the
-// lower limit only, so this user still gets the newest message of the group.
-func TestKnownIssue_LastMessageIsVisibleToAKickedMember(t *testing.T) {
+// A member who was kicked or left may only read up to the own max seq.
+func TestGetLastMessage_KickedMemberSeesTheLastVisibleOne(t *testing.T) {
 	s := newMsgStore(5)
 	s.userMax, s.last = 3, copyMsg(s.msgs[5])
 	got, err := s.db().GetLastMessage(ctx0, []string{"c"}, "alice")
 	require.NoError(t, err)
-	require.Equal(t, "text 5", string(got["c"].Content))
+	require.Equal(t, "text 3", string(got["c"].Content))
 	_, _, visible, err := s.db().GetMsgBySeqs(ctx0, "alice", "c", []int64{5})
 	require.NoError(t, err)
 	require.Empty(t, visible, "the normal way of reading refuses the same message")

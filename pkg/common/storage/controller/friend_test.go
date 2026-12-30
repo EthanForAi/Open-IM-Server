@@ -360,7 +360,7 @@ func TestFriend_ChangesDropTheRightCaches(t *testing.T) {
 			"UpdateRemark alice bob []", []string{"DelFriend alice bob", "DelVersion alice"}},
 		"UpdateFriends": {func(f FriendDatabase) error {
 			return f.UpdateFriends(ctx0, "alice", []string{"bob", "carol"}, map[string]any{"is_pinned": true})
-		}, "UpdateFriends alice [bob carol] map[is_pinned:true]", []string{"DelFriends alice bob carol", "DelVersion alice"}},
+		}, "UpdateFriends alice [bob carol] map[is_pinned:true]", []string{"DelFriends alice bob carol", "DelVersion alice", "DelFriendIDs alice"}},
 		"IncrVersion": {func(f FriendDatabase) error { return f.OwnerIncrVersion(ctx0, "alice", []string{"bob"}, 2) },
 			"IncrVersion alice [bob] 2", []string{"DelVersion alice"}},
 	} {
