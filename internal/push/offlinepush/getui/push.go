@@ -27,6 +27,7 @@ import (
 	"github.com/openimsdk/open-im-server/v3/internal/push/offlinepush/options"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/config"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/cache"
+	"github.com/openimsdk/open-im-server/v3/pkg/util/logredact"
 	"github.com/openimsdk/tools/errs"
 	"github.com/openimsdk/tools/log"
 	"github.com/openimsdk/tools/mcontext"
@@ -203,7 +204,7 @@ func (g *Client) postReturn(
 	if err != nil {
 		return err
 	}
-	log.ZDebug(ctx, "postReturn", "url", url, "header", header, "input", input, "timeout", timeout, "output", output)
+	log.ZDebug(ctx, "postReturn", "url", url, "input", logredact.Value(input), "timeout", timeout, "output", logredact.Value(output))
 	return output.parseError()
 }
 
