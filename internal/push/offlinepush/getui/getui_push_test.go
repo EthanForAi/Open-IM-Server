@@ -259,28 +259,22 @@ func TestGetTaskIDAndSave2Redis_CachesTheTaskID(t *testing.T) {
 	require.Error(t, err)
 }
 
-// KNOWN ISSUE, current behavior.
-// When the vendor no longer accepts the token, the push must be sent again with the new token.
-// Only the token is replaced: the push is lost and success is reported.
-func TestKnownIssue_ExpiredTokenLosesThePush(t *testing.T) {
+// When the vendor no longer accepts the token, the push is sent again with the new one.
+func TestPush_IsSentAgainWithANewToken(t *testing.T) {
 	c, vendor, cached := newGetuiFixture(t)
 	cached.token = "stale"
 	require.NoError(t, c.Push(getuiCtx(), []string{"alice"}, "t", "c", &options.Opts{}))
-	require.Equal(t, []string{pushURL, authURL}, vendor.paths())
+	require.Equal(t, []string{pushURL, authURL, pushURL}, vendor.paths())
 	require.Equal(t, "valid", cached.token)
 }
 
-// KNOWN ISSUE, current behavior.
-// With several receivers an expired token must be renewed too. GetTaskID wraps the error, Push does
-// not recognize it, and every group push fails until the cached token expires after 23 hours.
-func TestKnownIssue_ExpiredTokenIsNotRenewedForSeveralUsers(t *testing.T) {
+// With several receivers an expired token is renewed too.
+func TestPush_TokenIsRenewedForSeveralUsers(t *testing.T) {
 	c, vendor, cached := newGetuiFixture(t)
 	cached.token = "stale"
-	for range 2 {
-		require.ErrorIs(t, c.Push(getuiCtx(), []string{"alice", "bob"}, "t", "c", &options.Opts{}), ErrTokenExpire)
-	}
-	require.Equal(t, []string{taskURL, taskURL}, vendor.paths())
-	require.Equal(t, "stale", cached.token)
+	require.NoError(t, c.Push(getuiCtx(), []string{"alice", "bob"}, "t", "c", &options.Opts{}))
+	require.Equal(t, []string{taskURL, authURL, taskURL, batchPushURL}, vendor.paths())
+	require.Equal(t, "valid", cached.token)
 }
 
 func TestGetTaskIDAndSave2Redis_ReturnsTheTaskID(t *testing.T) {

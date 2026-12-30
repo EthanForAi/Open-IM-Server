@@ -14,10 +14,8 @@ import (
 	"github.com/openimsdk/open-im-server/v3/internal/push/offlinepush/options"
 )
 
-// KNOWN ISSUE, current behavior.
-// More than 999 receivers are split into groups, and every group must get the push once.
-// Each group is pushed twice, so every phone shows the message twice.
-func TestKnownIssue_MoreThan999ReceiversGetThePushTwice(t *testing.T) {
+// More than 999 receivers are split into groups, and every group gets the push once.
+func TestPush_MoreThan999ReceiversGetItOnce(t *testing.T) {
 	c, vendor, _ := newGetuiFixture(t)
 	userIDs := make([]string, 1000)
 	for i := range userIDs {
@@ -38,6 +36,6 @@ func TestKnownIssue_MoreThan999ReceiversGetThePushTwice(t *testing.T) {
 	}
 	require.Len(t, received, 1000)
 	for userID, times := range received {
-		require.Equal(t, 2, times, userID)
+		require.Equal(t, 1, times, userID)
 	}
 }
