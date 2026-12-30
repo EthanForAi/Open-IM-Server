@@ -146,6 +146,9 @@ func (m *msgServer) modifyStreamMessage(ctx context.Context, conversationID stri
 }
 
 func (m *msgServer) GetStreamMsg(ctx context.Context, req *msg.GetStreamMsgReq) (*msg.GetStreamMsgResp, error) {
+	if err := m.checkConversationAccess(ctx, mcontext.GetOpUserID(ctx), req.ConversationID); err != nil {
+		return nil, err
+	}
 	value, err := m.StreamMsgDatabase.GetStreamMsg(ctx, req.ConversationID, req.ClientMsgID)
 	if err == nil {
 		resp := msg.GetStreamMsgResp{

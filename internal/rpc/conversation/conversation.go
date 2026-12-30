@@ -36,6 +36,7 @@ import (
 	"github.com/openimsdk/open-im-server/v3/pkg/common/webhook"
 	"github.com/openimsdk/open-im-server/v3/pkg/localcache"
 	"github.com/openimsdk/open-im-server/v3/pkg/msgprocessor"
+	"github.com/openimsdk/open-im-server/v3/pkg/util/conversationutil"
 	"github.com/openimsdk/protocol/constant"
 	pbconversation "github.com/openimsdk/protocol/conversation"
 	"github.com/openimsdk/protocol/msg"
@@ -326,6 +327,12 @@ func (c *conversationServer) SetConversations(ctx context.Context, req *pbconver
 		} else {
 			needUpdateUsersList = append(needUpdateUsersList, userID)
 		}
+		// Private chat also changes the conversation of the peer, so it needs the check even if the user has the conversation.
+		if len(conversationList) == 0 || req.Conversation.IsPrivateChat != nil {
+			if err := c.checkOwnConversation(ctx, userID, req.Conversation); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	m, conversation, err := UpdateConversationsMap(ctx, req)
@@ -372,6 +379,32 @@ func (c *conversationServer) SetConversations(ctx context.Context, req *pbconver
 	}
 
 	return &pbconversation.SetConversationsResp{}, nil
+}
+
+// checkOwnConversation returns ErrNoPermission unless the conversation described by req belongs to userID. Owning a
+// conversation gives access to its messages, so users must not be able to create one for a chat of others.
+func (c *conversationServer) checkOwnConversation(ctx context.Context, userID string, req *pbconversation.ConversationReq) error {
+	if authverify.IsAdmin(ctx) {
+		return nil
+	}
+	switch req.ConversationType {
+	case constant.SingleChatType, constant.NotificationChatType:
+		if req.ConversationID == msgprocessor.GetConversationIDBySessionType(int(req.ConversationType), userID, req.UserID) {
+			return nil
+		}
+	case constant.ReadGroupChatType:
+		if req.ConversationID != conversationutil.GenGroupConversationID(req.GroupID) {
+			break
+		}
+		memberIDs, err := c.groupClient.GetGroupMemberUserIDs(ctx, req.GroupID)
+		if err != nil {
+			return err
+		}
+		if datautil.Contain(userID, memberIDs...) {
+			return nil
+		}
+	}
+	return errs.ErrNoPermission.WrapMsg("user is not in the conversation", "userID", userID, "conversationID", req.ConversationID)
 }
 
 func (c *conversationServer) UpdateConversationsByUser(ctx context.Context, req *pbconversation.UpdateConversationsByUserReq) (*pbconversation.UpdateConversationsByUserResp, error) {
