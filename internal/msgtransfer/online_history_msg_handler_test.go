@@ -175,7 +175,12 @@ func (m *fakeMQMessage) Mark() {
 	defer m.mu.Unlock()
 	m.marked = true
 }
-func (m *fakeMQMessage) Commit() { m.committed <- struct{}{} }
+func (m *fakeMQMessage) Commit() {
+	select {
+	case m.committed <- struct{}{}:
+	default:
+	}
+}
 func (m *fakeMQMessage) isMarked() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -398,13 +403,11 @@ type fakeProducer struct{ sent int }
 func (f *fakeProducer) SendMessage(context.Context, string, []byte) error { f.sent++; return nil }
 func (f *fakeProducer) Close() error                                      { return nil }
 
-// KNOWN ISSUE, current behavior. The batcher groups up to 500 messages, but BatchInsertChat2Cache rejects more than
-// 100 per conversation. A burst in one conversation is therefore dropped, although the senders already got a success
-// response and the queue offset is committed. When this is fixed, expect burst messages in toPush instead.
+// The batcher groups up to 500 messages, but BatchInsertChat2Cache rejects more than 100 per conversation, so a burst
+// in one conversation has to be stored in several parts.
 // This test runs the real controller, so it also notices when the limit changes there.
-func TestKnownIssue_BurstInOneConversationIsDropped(t *testing.T) {
-	for _, tt := range []struct{ burst, pushed int }{{maxMsgsPerInsert, maxMsgsPerInsert}, {maxMsgsPerInsert + 1, 0}} {
-		require.LessOrEqual(t, tt.burst, size, "the batcher can hand over a batch of this size")
+func TestHandleMsg_BurstInOneConversationIsStoredInParts(t *testing.T) {
+	for _, burst := range []int{maxMsgsPerInsert, maxMsgsPerInsert + 1, size} {
 		toMongo, toPush := &fakeProducer{}, &fakeProducer{}
 		db, err := controller.NewMsgTransferDatabase(nil, fakeMsgCache{}, nil, fakeSeqConversation{}, toMongo, toPush)
 		require.NoError(t, err)
@@ -412,11 +415,68 @@ func TestKnownIssue_BurstInOneConversationIsDropped(t *testing.T) {
 		h.msgTransferDatabase = readSeqStub{db}
 
 		var msgs []*sdkws.MsgData
-		for i := 0; i < tt.burst; i++ {
+		for i := 0; i < burst; i++ {
 			msgs = append(msgs, singleMsg(fmt.Sprintf("m%d", i), nil))
 		}
 		h.handleMsg(context.Background(), "alice_bob", "si_alice_bob", wrap(msgs...), nil)
-		require.Equal(t, tt.pushed, toPush.sent, "burst of %d", tt.burst)
+		require.Equal(t, burst, toPush.sent, "burst of %d", burst)
+
+		toPush.sent = 0
+		h.handleNotification(context.Background(), "alice_bob", "n_alice_bob", wrap(msgs...), nil)
+		require.Equal(t, burst, toPush.sent, "burst of %d notifications", burst)
+	}
+}
+
+func TestPipeline_BurstInOneConversationKeepsOrder(t *testing.T) {
+	const burst = 450
+	db := newFakeTransferDB()
+	h, conv := newTestHandler(t, db)
+	var msgs []*fakeMQMessage
+	for i := 0; i < burst; i++ {
+		msgs = append(msgs, newMQMessage(t, "alice_bob", singleMsg(fmt.Sprintf("m%d", i), nil)))
+	}
+	runPipeline(t, h, msgs)
+	pushed := db.toPush["si_alice_bob"]
+	require.Len(t, pushed, burst)
+	require.Equal(t, clientIDs(pushed), clientIDs(db.toMongo["si_alice_bob"]))
+	for i, m := range pushed {
+		require.Equal(t, fmt.Sprintf("m%d", i), m.ClientMsgID)
+		require.Equal(t, int64(i+1), m.Seq)
+	}
+	require.Len(t, conv.single, 1, "the conversation is created only once")
+}
+
+// Single chats and system notifications between the same users share the queue key, but not the conversation.
+func TestPipeline_ConversationsWithTheSameKeyAreNotMixed(t *testing.T) {
+	db := newFakeTransferDB()
+	h, _ := newTestHandler(t, db)
+	var msgs []*fakeMQMessage
+	for i, sessionType := range []int32{constant.SingleChatType, constant.NotificationChatType, constant.SingleChatType, constant.NotificationChatType} {
+		m := singleMsg(fmt.Sprintf("m%d", i), nil)
+		m.SessionType = sessionType
+		msgs = append(msgs, newMQMessage(t, "alice_bob", m))
+	}
+	runPipeline(t, h, msgs)
+	for conversationID, want := range map[string][]string{"si_alice_bob": {"m0", "m2"}, "sn_alice_bob": {"m1", "m3"}} {
+		require.Equal(t, want, clientIDs(db.toMongo[conversationID]), conversationID)
+		require.Equal(t, want, clientIDs(db.toPush[conversationID]), conversationID)
+	}
+}
+
+// One batch mixes messages of several partitions. Marking a message only acknowledges its own partition, so every
+// message has to be marked. Otherwise the other partitions are delivered again after a restart or a rebalance, and
+// their messages are stored and pushed a second time.
+func TestPipeline_EveryMessageOfABatchIsMarked(t *testing.T) {
+	h, _ := newTestHandler(t, newFakeTransferDB())
+	var msgs []*fakeMQMessage
+	for i := 0; i < 20; i++ {
+		m := singleMsg(fmt.Sprintf("m%d", i), nil)
+		m.RecvID = fmt.Sprintf("user%d", i)
+		msgs = append(msgs, newMQMessage(t, m.RecvID, m))
+	}
+	runPipeline(t, h, msgs)
+	for _, m := range msgs {
+		require.True(t, m.isMarked(), "message with key %s is not marked", m.key)
 	}
 }
 
@@ -427,19 +487,24 @@ type readSeqStub struct {
 
 func (readSeqStub) SetHasReadSeqs(context.Context, string, map[string]int64) error { return nil }
 
-// KNOWN ISSUE, current behavior. If no message of a batch can be decoded, do() reads the first element of an empty
-// list and panics. The batcher does not recover, so in production the whole msgtransfer process exits.
-func TestKnownIssue_UndecodableMessagePanics(t *testing.T) {
+// The batcher does not recover, so a panic here would stop the whole msgtransfer process. Because the offset was not
+// committed yet, the same message would stop it again after every restart.
+func TestPipeline_UndecodableMessageIsSkipped(t *testing.T) {
 	db := newFakeTransferDB()
 	h, _ := newTestHandler(t, db)
-	recovered := make(chan any, 1)
+	recovered := make(chan any, 2)
 	do := h.redisMessageBatches.Do
 	h.redisMessageBatches.Do = func(ctx context.Context, channelID int, val *batcher.Msg[ConsumerMessage]) {
 		defer func() { recovered <- recover() }()
 		do(ctx, channelID, val)
 	}
-	runPipeline(t, h, []*fakeMQMessage{{key: "k", value: []byte("broken"), committed: make(chan struct{}, 1)}})
-	require.ErrorContains(t, (<-recovered).(error), "index out of range")
+	broken := &fakeMQMessage{key: "k", value: []byte("broken"), committed: make(chan struct{}, 1)}
+	good := newMQMessage(t, "alice_bob", singleMsg("a", nil))
+	runPipeline(t, h, []*fakeMQMessage{broken, good})
+	require.Nil(t, <-recovered)
+	require.Nil(t, <-recovered)
+	require.True(t, broken.isMarked())
+	require.Equal(t, []string{"a"}, clientIDs(db.toPush["si_alice_bob"]))
 }
 
 // KNOWN ISSUE, current behavior. When the cache write fails the batch is dropped but its offset is still committed,
