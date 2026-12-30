@@ -526,9 +526,8 @@ func TestLogin_RemovesUselessTokens(t *testing.T) {
 	require.Equal(t, servererrs.ErrTokenNotExist.Code(), autCode(t, err))
 }
 
-// KNOWN ISSUE, current behavior. At debug level, which the shipped config includes (remainLogLevel 6), checking a token writes the complete
-// token to the log. Anyone who can read the log can act as that user or administrator until the token expires. Tokens must not be written to the log.
-func TestKnownIssue_ValidTokensAreWrittenToTheLog(t *testing.T) {
+// Anyone who can read the log could act as the user or administrator until the token expires.
+func TestValidTokensAreNotWrittenToTheLog(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, autLogTo(dir, log.LevelDebug))
 	defer func() { require.NoError(t, autLogTo(autLogDir, log.LevelWarn)) }()
@@ -547,7 +546,8 @@ func TestKnownIssue_ValidTokensAreWrittenToTheLog(t *testing.T) {
 		require.NoError(t, err)
 		written.Write(data)
 	}
+	require.NotEmpty(t, written.String(), "nothing was logged, the check below would prove nothing")
 	for _, token := range tokens {
-		require.True(t, strings.Contains(written.String(), token), "the token is not in the log any more")
+		require.False(t, strings.Contains(written.String(), token), "the token is in the log")
 	}
 }
