@@ -240,3 +240,21 @@ func TestLazyLRU_ChangesDuringABatchLoad(t *testing.T) {
 func TestLRU_InvalidSize(t *testing.T) {
 	assert.Panics(t, func() { NewLazyLRU[string, int](0, 0, 0, &lruCounts{}, nil) })
 }
+
+// Removing a key calls the eviction callback while Get may still be storing the loaded value. Run with -race.
+func TestLazyLRU_RemoveDuringLoadIsSafe(t *testing.T) {
+	x := NewLazyLRU[string, int](10, time.Hour, time.Hour, &lruCounts{}, func(string, int) {})
+	for range 1000 {
+		loading, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			v, err := x.Get("a", func() (int, error) { close(loading); return 1, nil })
+			assert.NoError(t, err)
+			assert.Equal(t, 1, v)
+		}()
+		<-loading
+		x.Del("a")
+		<-done
+		x.Del("a")
+	}
+}
