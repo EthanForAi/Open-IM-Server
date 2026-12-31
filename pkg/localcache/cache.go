@@ -113,7 +113,11 @@ func (c *cache[V]) GetLink(ctx context.Context, key string, fetch func(ctx conte
 			if len(link) > 0 && c.link != nil {
 				c.link.Link(key, link...)
 			}
-			return fetch(ctx)
+			value, err := fetch(ctx)
+			if err != nil && ctx.Err() != nil {
+				err = lru.NotCached(err)
+			}
+			return value, err
 		})
 	} else {
 		return fetch(ctx)
@@ -132,5 +136,7 @@ func (c *cache[V]) DelLocal(ctx context.Context, key ...string) {
 }
 
 func (c *cache[V]) Stop() {
-	c.local.Stop()
+	if c.local != nil {
+		c.local.Stop()
+	}
 }

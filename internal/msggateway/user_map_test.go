@@ -15,6 +15,7 @@ func gwStates(m UserMap) (out []UserState) {
 	for {
 		select {
 		case s := <-m.UserState():
+			s.login, s.logout = nil, nil // covered by the callback tests
 			out = append(out, s)
 		default:
 			return out

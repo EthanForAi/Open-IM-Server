@@ -40,6 +40,7 @@ type LongConnServer interface {
 	KickUserConn(client *Client) error
 	UnRegister(c *Client)
 	SetKickHandlerInfo(i *kickHandler)
+	afterUserKickOff(client *Client)
 	SubUserOnlineStatus(ctx context.Context, client *Client, data *Req) ([]byte, error)
 	Compressor
 	MessageHandler
@@ -216,7 +217,11 @@ func (ws *WsServer) Run(ctx context.Context) error {
 	return context.Cause(ctx)
 }
 
-const concurrentRequest = 3
+const (
+	concurrentRequest = 3
+	// notifyNodesTimeout limits how long one login waits for the other gateway nodes.
+	notifyNodesTimeout = 5 * time.Second
+)
 
 func (ws *WsServer) sendUserOnlineInfoToOtherNode(ctx context.Context, client *Client) error {
 	conns, err := ws.disCov.GetConns(ctx, ws.msgGatewayConfig.Discovery.RpcService.MessageGateway)
@@ -291,14 +296,16 @@ func (ws *WsServer) registerClient(client *Client) {
 		}
 	}
 
-	wg := sync.WaitGroup{}
 	log.ZDebug(client.ctx, "ws.msgGatewayConfig.Discovery.Enable", "discoveryEnable", ws.msgGatewayConfig.Discovery.Enable)
 
 	if ws.msgGatewayConfig.Discovery.Enable != "k8s" {
-		wg.Add(1)
+		// Not awaited: registerClient runs on the goroutine that handles all logins and disconnects of this node.
 		go func() {
-			defer wg.Done()
-			_ = ws.sendUserOnlineInfoToOtherNode(client.ctx, client)
+			ctx, cancel := context.WithTimeout(client.ctx, notifyNodesTimeout)
+			defer cancel()
+			if err := ws.sendUserOnlineInfoToOtherNode(ctx, client); err != nil {
+				log.ZWarn(ctx, "sendUserOnlineInfoToOtherNode err", err)
+			}
 		}()
 	}
 
@@ -307,8 +314,6 @@ func (ws *WsServer) registerClient(client *Client) {
 	//	defer wg.Done()
 	//	ws.SetUserOnlineStatus(client.ctx, client, constant.Online)
 	//}()
-
-	wg.Wait()
 
 	log.ZDebug(client.ctx, "user online", "online user Num", ws.onlineUserNum.Load(), "online user conn Num", ws.onlineUserConnNum.Load())
 }
@@ -492,6 +497,10 @@ func (ws *WsServer) wsHandler(w http.ResponseWriter, r *http.Request) {
 	// Create a new connection context
 	connContext := newContext(w, r)
 
+	// Parse essential arguments (e.g., user ID, Token). This comes first because the errors below are sent over the
+	// socket if the arguments ask for it.
+	err := connContext.ParseEssentialArgs()
+
 	// Check if the current number of online user connections exceeds the maximum limit
 	if ws.onlineUserConnNum.Load() >= ws.wsMaxConnNum {
 		// If it exceeds the maximum connection number, return an error via HTTP and stop processing
@@ -499,8 +508,6 @@ func (ws *WsServer) wsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse essential arguments (e.g., user ID, Token)
-	err := connContext.ParseEssentialArgs()
 	if err != nil {
 		// If there's an error during parsing, return an error via HTTP and stop processing
 		ws.handlerError(connContext, w, r, err)

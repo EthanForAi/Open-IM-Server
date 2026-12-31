@@ -5,7 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"math"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -381,7 +381,7 @@ func TestAuthSign(t *testing.T) {
 }
 
 func TestCompleteMultipartUpload(t *testing.T) {
-	req := &pbthird.CompleteMultipartUploadReq{UploadID: "u1", Parts: []string{"e1"}, Name: "alice/a.png", ContentType: "image/png", Cause: "msg-picture", UrlPrefix: "http://api/object/"}
+	req := &pbthird.CompleteMultipartUploadReq{UploadID: "e30=", Parts: []string{"e1"}, Name: "alice/a.png", ContentType: "image/png", Cause: "msg-picture", UrlPrefix: "http://api/object/"}
 	h := newThirdHarness()
 	h.s3db.completed = &cont.UploadResult{Hash: "h", Key: "hash/h", Size: 10}
 	resp, err := h.CompleteMultipartUpload(thirdAs("alice"), req)
@@ -523,17 +523,67 @@ func TestCompleteFormData(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The ID is plain base64 JSON without a signature, and its key is not checked. A user can
-// write one by hand and get a download URL for any file in the bucket whose key is known. A key outside of the folder
-// which InitiateFormData gave to this user must be rejected with ErrNoPermission.
-func TestKnownIssue_CompleteFormDataAcceptsForgedKey(t *testing.T) {
-	const foreign = "openim/direct/20240101/bob/secret.pdf"
-	h := newThirdHarness()
-	h.s3db.stat = &s3.ObjectInfo{Key: foreign, Size: 7}
-	resp, err := h.CompleteFormData(thirdAs("mallory"), &pbthird.CompleteFormDataReq{Id: thirdFormID(FormDataMate{Name: "mallory/x", Size: 7, Key: foreign}), UrlPrefix: "/"})
-	require.NoError(t, err)
-	require.Equal(t, "/mallory/x", resp.Url)
-	require.Equal(t, foreign, h.s3db.saved[0].Key)
+// The ID is plain base64 JSON, so a user can write one by hand.
+func TestCompleteFormData_ChecksWhoOwnsTheKey(t *testing.T) {
+	for _, tt := range []struct {
+		user, key string
+		ok        bool
+	}{
+		{"mallory", "openim/direct/20240101/mallory/x.pdf", true},
+		{"mallory", "openim/direct/20240101/bob/secret.pdf", false},
+		{"mallory", "openim/direct/20240101/mallory/../bob/secret.pdf", false},
+		{"mallory", "openim/direct/20240101/mallory/bob/secret.pdf", false},
+		{"mallory", "openim/direct/mallory/secret.pdf", false},
+		{"mallory", "openim/data/hash/0123", false},
+		{"mallory", "20240101/mallory/x.pdf", false},
+		{"mallory", "", false},
+		{"imAdmin", "any/key", true},
+	} {
+		h := newThirdHarness()
+		h.s3db.stat = &s3.ObjectInfo{Key: tt.key, Size: 7}
+		_, err := h.CompleteFormData(thirdAs(tt.user), &pbthird.CompleteFormDataReq{Id: thirdFormID(FormDataMate{Name: tt.user + "/x", Size: 7, Key: tt.key}), UrlPrefix: "/"})
+		if tt.ok {
+			require.NoError(t, err, tt.key)
+			require.Equal(t, tt.key, h.s3db.saved[0].Key)
+		} else {
+			require.True(t, errs.ErrNoPermission.Is(err), "%s: got %v", tt.key, err)
+			require.Empty(t, h.s3db.saved)
+		}
+	}
+}
+
+func TestFormData_InitiatedUploadCanBeCompleted(t *testing.T) {
+	for _, user := range []string{"alice", "a-b_c.d", "imAdmin"} {
+		h := newThirdHarness()
+		h.s3db.form = &s3.FormData{}
+		started, err := h.InitiateFormData(thirdAs(user), &pbthird.InitiateFormDataReq{Name: user + "/a.png", Size: 7})
+		require.NoError(t, err)
+		h.s3db.stat = &s3.ObjectInfo{Key: h.s3db.formArgs[0].(string), Size: 7}
+		_, err = h.CompleteFormData(thirdAs(user), &pbthird.CompleteFormDataReq{Id: started.Id, UrlPrefix: "/"})
+		require.NoError(t, err)
+	}
+}
+
+// Completing a presigned upload deletes the file named in the ID.
+func TestCompleteMultipartUpload_OnlyTemporaryFilesArePresigned(t *testing.T) {
+	complete := func(id string) error {
+		h := newThirdHarness()
+		h.s3db.completed = &cont.UploadResult{Key: "hash/h"}
+		_, err := h.CompleteMultipartUpload(thirdAs("mallory"), &pbthird.CompleteMultipartUploadReq{UploadID: id, Name: "mallory/x", UrlPrefix: "/"})
+		return err
+	}
+	id := func(uploadType int, key string) string {
+		return base64.StdEncoding.EncodeToString(fmt.Appendf(nil, `{"a":%d,"c":%q,"d":7,"e":"h"}`, uploadType, key))
+	}
+	require.NoError(t, complete(id(cont.UploadTypePresigned, "openim/temp/20240101/h_7_uuid.presigned")))
+	require.NoError(t, complete(id(cont.UploadTypeMultipart, "openim/data/hash/h")))
+	for _, key := range []string{"openim/direct/20240101/bob/secret.pdf", "openim/data/hash/h", "openim/temp/../direct/20240101/bob/secret.pdf", ""} {
+		err := complete(id(cont.UploadTypePresigned, key))
+		require.True(t, errs.ErrNoPermission.Is(err), "%s: got %v", key, err)
+	}
+	for _, bad := range []string{"%%%", base64.StdEncoding.EncodeToString([]byte("no json"))} {
+		require.True(t, errs.ErrArgs.Is(complete(bad)))
+	}
 }
 
 // ---- cleanup of outdated files ----
@@ -589,20 +639,21 @@ func TestDeleteOutdatedData_Failure(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The record is deleted before the content. When the store fails, the next run cannot find
-// the file any more and it stays in the bucket forever. The record must survive until its content is gone.
-func TestKnownIssue_DeleteOutdatedDataLosesFileWhenStoreFails(t *testing.T) {
+// The record is needed to find the content in the next run.
+func TestDeleteOutdatedData_KeepsTheRecordWhenTheStoreFails(t *testing.T) {
 	h := newThirdHarness()
-	h.s3db.objects = []*model.Object{{Name: "alice/a", Key: "k1"}}
+	h.s3db.objects = []*model.Object{{Name: "alice/a", Key: "k1"}, {Name: "bob/b", Key: "k2"}}
 	h.fail["DeleteObject"] = errThirdStub
-	_, err := h.DeleteOutdatedData(thirdAs("imAdmin"), &pbthird.DeleteOutdatedDataReq{Limit: 1})
+	_, err := h.DeleteOutdatedData(thirdAs("imAdmin"), &pbthird.DeleteOutdatedDataReq{Limit: 2})
 	require.ErrorIs(t, err, errThirdStub)
-	require.Empty(t, h.s3db.objects)
+	require.Equal(t, []*model.Object{{Name: "alice/a", Key: "k1"}, {Name: "bob/b", Key: "k2"}}, h.s3db.saved, "one failure does not stop the others")
+
+	h.s3db.objects = h.s3db.saved
 	delete(h.fail, "DeleteObject")
-	resp, err := h.DeleteOutdatedData(thirdAs("imAdmin"), &pbthird.DeleteOutdatedDataReq{Limit: 1})
+	resp, err := h.DeleteOutdatedData(thirdAs("imAdmin"), &pbthird.DeleteOutdatedDataReq{Limit: 2})
 	require.NoError(t, err)
-	require.Zero(t, resp.Count)
-	require.Equal(t, []string{"record alice/a"}, h.steps)
+	require.EqualValues(t, 2, resp.Count)
+	require.Equal(t, []string{"record alice/a", "record bob/b", "record alice/a", "file k1", "record bob/b", "file k2"}, h.steps)
 }
 
 // KNOWN ISSUE, current behavior. DelS3Key expects the key in the store, but gets the name of the record. If the file was
@@ -800,15 +851,15 @@ func TestThirdRequestCheck(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. A negative badge is stored as it is, SetAppBadgeReq.Check only looks at the user. It must
-// be rejected with ErrArgs, the push service adds new messages to this number.
-func TestKnownIssue_NegativeAppBadgeIsStored(t *testing.T) {
+// The push service adds new messages to this number.
+func TestSetAppBadge_NegativeIsRefused(t *testing.T) {
 	h := newThirdHarness()
-	req := &pbthird.SetAppBadgeReq{UserID: "alice", AppUnreadCount: math.MinInt32}
-	require.NoError(t, req.Check())
-	_, err := h.thirdServer.SetAppBadge(thirdAs("alice"), req)
+	_, err := h.thirdServer.SetAppBadge(thirdAs("alice"), &pbthird.SetAppBadgeReq{UserID: "alice", AppUnreadCount: -1})
+	require.True(t, errs.ErrArgs.Is(err), "got %v", err)
+	require.Nil(t, h.db.badge)
+	_, err = h.thirdServer.SetAppBadge(thirdAs("alice"), &pbthird.SetAppBadgeReq{UserID: "alice"})
 	require.NoError(t, err)
-	require.Equal(t, []any{"alice", math.MinInt32}, h.db.badge)
+	require.Equal(t, []any{"alice", 0}, h.db.badge)
 }
 
 func TestPutUpdate(t *testing.T) {

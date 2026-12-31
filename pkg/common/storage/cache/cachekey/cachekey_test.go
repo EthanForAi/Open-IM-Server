@@ -11,7 +11,7 @@ import (
 func TestKeyFormats(t *testing.T) {
 	tests := map[string]string{
 		GetBlackIDsKey("u"):                                     "BLACK_IDS:u",
-		GetIsBlackIDsKey("other", "u"):                          "IS_BLACK:u-other",
+		GetIsBlackIDsKey("other", "u"):                          "IS_BLACK:u:other",
 		GetClientConfigKey(""):                                  "CLIENT_CONFIG",
 		GetClientConfigKey("u"):                                 "CLIENT_CONFIG:u",
 		GetConversationKey("u", "c"):                            "CONVERSATION:u:c",
@@ -27,14 +27,14 @@ func TestKeyFormats(t *testing.T) {
 		GetConversationUserMaxVersionKey("u"):                   "CONVERSATION_USER_MAX:u",
 		GetFriendIDsKey("u"):                                    "FRIEND_IDS:u",
 		GetTwoWayFriendsIDsKey("u"):                             "COMMON_FRIENDS_IDS:u",
-		GetFriendKey("u", "f"):                                  "FRIEND_INFO:u-f",
+		GetFriendKey("u", "f"):                                  "FRIEND_INFO:u:f",
 		GetFriendMaxVersionKey("u"):                             "FRIEND_MAX_VERSION:u",
-		GetIsFriendKey("f", "u"):                                "IS_FRIEND:f-u",
+		GetIsFriendKey("f", "u"):                                "IS_FRIEND:f:u",
 		GetGroupInfoKey("g"):                                    "GROUP_INFO:g",
 		GetJoinedGroupsKey("u"):                                 "JOIN_GROUPS_KEY:u",
 		GetGroupMembersHashKey("g"):                             "GROUP_MEMBERS_HASH2:g",
 		GetGroupMemberIDsKey("g"):                               "GROUP_MEMBER_IDS:g",
-		GetGroupMemberInfoKey("g", "u"):                         "GROUP_MEMBER_INFO:g-u",
+		GetGroupMemberInfoKey("g", "u"):                         "GROUP_MEMBER_INFO:g:u",
 		GetGroupMemberNumKey("g"):                               "GROUP_MEMBER_NUM_CACHE:g",
 		GetGroupRoleLevelMemberIDsKey("g", 100):                 "GROUP_ROLE_LEVEL_MEMBER_IDS:g-100",
 		GetGroupMemberMaxVersionKey("g"):                        "GROUP_MEMBER_MAX_VERSION:g",
@@ -85,5 +85,13 @@ func TestGetPlatformIDByTokenKey_UnknownPlatform(t *testing.T) {
 func TestGetOnlineKeyUserID_ReversesGetOnlineKey(t *testing.T) {
 	for _, userID := range []string{"alice", "a:b", "ONLINE:x", ""} {
 		require.Equal(t, userID, GetOnlineKeyUserID(GetOnlineKey(userID)))
+	}
+}
+
+// "-" is common in IDs (UUIDs), so it cannot separate them: a wrong hit gives one user the role, friendship or block of
+// another.
+func TestPairKeys_DifferForIDsWithHyphens(t *testing.T) {
+	for _, key := range []func(a, b string) string{GetGroupMemberInfoKey, GetFriendKey, GetIsFriendKey, GetIsBlackIDsKey} {
+		require.NotEqual(t, key("a-b", "c"), key("a", "b-c"))
 	}
 }

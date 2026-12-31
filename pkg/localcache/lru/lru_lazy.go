@@ -31,8 +31,14 @@ type lazyLruItem[V any] struct {
 func NewLazyLRU[K comparable, V any](size int, successTTL, failedTTL time.Duration, target Target, onEvict EvictCallback[K, V]) *LazyLRU[K, V] {
 	var cb simplelru.EvictCallback[K, *lazyLruItem[V]]
 	if onEvict != nil {
-		cb = func(key K, value *lazyLruItem[V]) {
-			onEvict(key, value.value)
+		cb = func(key K, item *lazyLruItem[V]) {
+			// Get holds the lock while it loads the value. There is no value yet then, and waiting would block the cache.
+			var value V
+			if item.lock.TryLock() {
+				value = item.value
+				item.lock.Unlock()
+			}
+			onEvict(key, value)
 		}
 	}
 	core, err := simplelru.NewLRU[K, *lazyLruItem[V]](size, cb)
@@ -78,6 +84,11 @@ func (x *LazyLRU[K, V]) Get(key K, fetch func() (V, error)) (V, error) {
 		return v.value, v.err
 	}
 	v.value, v.err = fetch()
+	if e, ok := v.err.(*notCachedError); ok {
+		v.expires = 0
+		x.target.IncrGetFailed()
+		return v.value, e.err
+	}
 	if v.err == nil {
 		v.expires = time.Now().Add(x.successTTL).UnixMilli()
 		x.target.IncrGetSuccess()
@@ -96,14 +107,30 @@ func (x *LazyLRU[K, V]) GetBatch(keys []K, fetch func(keys []K) (map[K]V, error)
 
 	res := make(map[K]V)
 	queries := make([]K, 0, len(keys))
+	// The items that will take the loaded values. Set, SetHas and Del replace or remove the item of a key, which shows
+	// that the value was changed during the load.
+	type loadingItem struct {
+		item    *lazyLruItem[V]
+		expires int64
+	}
+	loading := make(map[K]loadingItem)
 
 	for _, key := range keys {
 		x.lock.Lock()
 		v, ok := x.core.Get(key)
+		if !ok {
+			v = &lazyLruItem[V]{}
+			x.core.Add(key, v)
+		}
 		x.lock.Unlock()
+		var expires int64
 		if ok {
+			var (
+				value V
+				err1  error
+			)
 			v.lock.Lock()
-			expires, value, err1 := v.expires, v.value, v.err
+			expires, value, err1 = v.expires, v.value, v.err
 			v.lock.Unlock()
 			if expires != 0 && expires > time.Now().UnixMilli() {
 				x.target.IncrGetHit()
@@ -116,6 +143,7 @@ func (x *LazyLRU[K, V]) GetBatch(keys []K, fetch func(keys []K) (map[K]V, error)
 				continue
 			}
 		}
+		loading[key] = loadingItem{item: v, expires: expires}
 		queries = append(queries, key)
 	}
 
@@ -131,21 +159,28 @@ func (x *LazyLRU[K, V]) GetBatch(keys []K, fetch func(keys []K) (map[K]V, error)
 	}
 
 	for key, val := range values {
-		v := &lazyLruItem[V]{}
-		v.value = val
-
+		var expires int64
 		if err == nil {
-			v.expires = time.Now().Add(x.successTTL).UnixMilli()
+			expires = time.Now().Add(x.successTTL).UnixMilli()
 			x.target.IncrGetSuccess()
 		} else {
-			v.expires = time.Now().Add(x.failedTTL).UnixMilli()
+			expires = time.Now().Add(x.failedTTL).UnixMilli()
 			x.target.IncrGetFailed()
 		}
-
-		x.lock.Lock()
-		x.core.Add(key, v)
-		x.lock.Unlock()
 		res[key] = val
+
+		q := loading[key]
+		x.lock.Lock()
+		current, ok := x.core.Peek(key)
+		x.lock.Unlock()
+		if !ok || current != q.item {
+			continue // changed during the load
+		}
+		current.lock.Lock()
+		if current.expires == q.expires { // otherwise Get has loaded it meanwhile
+			current.value, current.err, current.expires = val, nil, expires
+		}
+		current.lock.Unlock()
 	}
 
 	return res, err

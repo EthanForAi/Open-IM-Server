@@ -93,7 +93,9 @@ func (x *ExpirationLRU[K, V]) GetBatch(keys []K, fetch func(keys []K) (map[K]V, 
 		x.target.IncrGetSuccess()
 		item := &expirationLruItem[V]{value: val}
 		x.lock.Lock()
-		x.core.Add(key, item)
+		if _, ok := x.core.Peek(key); !ok { // otherwise it was stored during the load and is newer
+			x.core.Add(key, item)
+		}
 		x.lock.Unlock()
 	}
 
@@ -122,6 +124,9 @@ func (x *ExpirationLRU[K, V]) Get(key K, fetch func() (V, error)) (V, error) {
 		} else {
 			x.target.IncrGetFailed()
 			x.core.Remove(key)
+			if e, ok := v.err.(*notCachedError); ok {
+				v.err = e.err
+			}
 		}
 		return v.value, v.err
 	}

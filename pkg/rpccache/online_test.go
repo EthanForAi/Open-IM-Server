@@ -176,19 +176,24 @@ func TestOnlineCache_FullAppliesChangesDuringTheLoadAfterwards(t *testing.T) {
 	assert.Equal(t, []string{"b"}, usersOnline(t, c, "a", "b"))
 }
 
-// KNOWN ISSUE, current behavior. With fullUserCache only GetUsersOnline works. The two methods for a single user
-// read a cache that was not created and panic. The push service does not call them at present.
-func TestKnownIssue_FullOnlineCachePanicsForSingleUsers(t *testing.T) {
-	c, _, _ := newFullCache(t, func(uint64) *user.GetAllOnlineUsersResp { return &user.GetAllOnlineUsersResp{} })
+func TestOnlineCache_FullAnswersForSingleUsers(t *testing.T) {
+	c, rpc, _ := newFullCache(t, func(uint64) *user.GetAllOnlineUsersResp {
+		return &user.GetAllOnlineUsersResp{StatusList: []*user.OnlineStatus{onlineUser("a", 1, 5)}}
+	})
 	c.WaitCache()
-	assert.Panics(t, func() { _, _ = c.GetUserOnline(context.Background(), "a") })
-	assert.Panics(t, func() { _, _ = c.GetUserOnlinePlatform(context.Background(), "a") })
+	for id, want := range map[string][]int32{"a": {1, 5}, "b": nil} {
+		platforms, err := c.GetUserOnlinePlatform(context.Background(), id)
+		require.NoError(t, err)
+		assert.Equal(t, want, platforms)
+		online, err := c.GetUserOnline(context.Background(), id)
+		require.NoError(t, err)
+		assert.Equal(t, want != nil, online)
+	}
+	assert.Zero(t, rpc.count("getUserStatus"))
 }
 
-// KNOWN ISSUE, current behavior. A login that is published while the user service is asked for a batch is
-// overwritten by the older answer. The user stays offline in this cache until the entry expires (15 minutes) or
-// the next change. See the test of the same problem in pkg/localcache/lru.
-func TestKnownIssue_LoginDuringABatchQueryIsLost(t *testing.T) {
+// The answer of the user service was read before the login and must not replace the published change.
+func TestOnlineCache_LoginDuringABatchQueryIsKept(t *testing.T) {
 	c, rpc, srv, notices := newPartCache(t, nil)
 	rpc.on("getUserStatus", func(_ context.Context, _, resp proto.Message) error {
 		srv.publish(onlineChannel, "1:alice")
@@ -197,7 +202,7 @@ func TestKnownIssue_LoginDuringABatchQueryIsLost(t *testing.T) {
 		return nil
 	})
 	usersOnline(t, c, "alice")
-	assert.Empty(t, usersOnline(t, c, "alice"), "should be online")
+	assert.Equal(t, []string{"alice"}, usersOnline(t, c, "alice"))
 }
 
 func TestOnlineCache_StandaloneAsksEachTime(t *testing.T) {

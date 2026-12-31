@@ -69,4 +69,9 @@ const (
 
 	// Maximum message size allowed from peer.
 	maxMessageSize = 51200
+
+	// Maximum size of one compressed message after decompression, 1.6 MB. gzip shrinks real messages (JSON, protobuf,
+	// base64) about 2 to 20 times, so 32 times the frame limit never refuses them, but it stops content that is made to
+	// expand 1000 times.
+	maxDecompressedSize = 32 * maxMessageSize
 )

@@ -289,6 +289,7 @@ func (c *Client) KickOnlineMessage() error {
 	log.ZDebug(c.ctx, "KickOnlineMessage debug ")
 	err := c.writeBinaryMsg(resp)
 	c.close()
+	c.longConnServer.afterUserKickOff(c)
 	return err
 }
 

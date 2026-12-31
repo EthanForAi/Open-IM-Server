@@ -407,20 +407,15 @@ func TestUser_Commands(t *testing.T) {
 	require.Len(t, all, 2)
 }
 
-// KNOWN ISSUE, current behavior.
-// Renaming an existing system account at startup must also drop its cache. The old nickname is
-// shown until the cache expires.
-func TestKnownIssue_InitOnceKeepsTheOldNicknameCached(t *testing.T) {
+func TestInitOnce_RenamingDropsTheCachedUser(t *testing.T) {
 	db, c := &userDB{users: []*model.User{{UserID: "admin", Nickname: "old"}}}, &userCache{}
 	require.NoError(t, NewUserDatabase(db, c, &ctrlTx{}).InitOnce(ctx0, []*model.User{{UserID: "admin", Nickname: "new"}}))
 	require.Equal(t, []string{"Update admin map[nickname:new]"}, db.writes)
-	require.Empty(t, c.deleted)
+	require.Len(t, c.deleted, 1)
+	require.Contains(t, c.deleted[0], "admin")
 }
 
-// KNOWN ISSUE, current behavior.
-// The caller must learn that the offline push could not be queued. The error is shadowed, so the
-// lost push looks like a success and is missing from the failure metric.
-func TestKnownIssue_FailedOfflinePushQueueLooksSuccessful(t *testing.T) {
+func TestMsgToOfflinePushMQ_ReportsAFailedQueue(t *testing.T) {
 	db := NewPushDatabase(&thirdDeps{}, &fakeProducer{err: errCtrl})
-	require.NoError(t, db.MsgToOfflinePushMQ(ctx0, "key", []string{"bob"}, newSeqMsgs(1, 1)[0]))
+	require.ErrorIs(t, db.MsgToOfflinePushMQ(ctx0, "key", []string{"bob"}, newSeqMsgs(1, 1)[0]), errCtrl)
 }

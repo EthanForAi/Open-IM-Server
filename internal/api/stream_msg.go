@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -28,11 +27,25 @@ func (m *MessageApi) AppendStreamMsg(c *gin.Context) {
 	a2r.Call(c, msg.MsgClient.AppendStreamMsg, m.Client)
 }
 
+const streamBodyKey = "streamBody"
+
+// keepStreamBody hides the body of a stream upload from the logger. The logger reads the whole body before the handler
+// runs, and the receivers would see nothing until the upload has ended.
+func keepStreamBody(c *gin.Context) {
+	if c.Request.Method == http.MethodPut && c.FullPath() == "/msg/append_stream_msg" {
+		c.Set(streamBodyKey, c.Request.Body)
+		c.Request.Body = http.NoBody
+	}
+}
+
 func (m *MessageApi) PutStreamMsg(c *gin.Context) {
 	var (
 		conversationID string
 		clientMsgID    string
 	)
+	if body, ok := c.Get(streamBodyKey); ok {
+		c.Request.Body = body.(io.ReadCloser)
+	}
 	{
 		operationID := c.GetHeader(constant.OperationID)
 		if operationID == "" {
@@ -77,8 +90,10 @@ func (m *MessageApi) PutStreamMsg(c *gin.Context) {
 	}
 	done := make(chan struct{})
 	streamCh := make(chan string, 8)
+	var readErr error // set before streamCh is closed
 
-	go func() {
+	// If appending fails, the request ends before this goroutine does, and gin uses c for another request.
+	go func(c *gin.Context) {
 		defer func() {
 			close(streamCh)
 			c.Request.Body.Close()
@@ -98,7 +113,8 @@ func (m *MessageApi) PutStreamMsg(c *gin.Context) {
 				if err == io.EOF {
 					log.ZDebug(c, "read request body stream msg done", "clientMsgID", clientMsgID)
 				} else {
-					log.ZError(c, "read request body stream msg failed", err, "clientMsgID", clientMsgID, "error", err)
+					log.ZWarn(c, "read request body stream msg failed", err, "clientMsgID", clientMsgID)
+					readErr = err
 				}
 				return
 			}
@@ -106,7 +122,7 @@ func (m *MessageApi) PutStreamMsg(c *gin.Context) {
 				time.Sleep(time.Millisecond * 10)
 			}
 		}
-	}()
+	}(c.Copy())
 
 	var (
 		packet   []string
@@ -163,6 +179,11 @@ func (m *MessageApi) PutStreamMsg(c *gin.Context) {
 				packet = append(packet, s)
 			}
 			if !ok {
+				if readErr != nil {
+					// An interrupted upload must not mark the message as finished.
+					lastErr = errs.ErrArgs.WrapMsg("read http request body failed", "err", readErr.Error())
+					return
+				}
 				end = true
 			}
 			doAppend()
@@ -179,38 +200,41 @@ func NewUTF8Reader(r io.Reader) io.Reader {
 	}
 }
 
+// UTF8Reader returns only complete characters: a character that does not fit into the buffer of the caller is kept for
+// the next Read.
 type UTF8Reader struct {
 	r   *bufio.Reader
 	buf bytes.Buffer
+	err error
 }
 
 func (r *UTF8Reader) Read(b []byte) (int, error) {
 	for {
-		n, err := r.r.Read(b)
-		if err != nil {
-			return 0, err
-		}
-		r.buf.Write(b[:n])
 		data := r.buf.Bytes()
-		minIndex := min(len(b), len(data))
-		if minIndex == 0 {
-			continue
-		}
-		for i := minIndex; i > 0; i-- {
+		for i := min(len(b), len(data)); i > 0; i-- {
 			if utf8.Valid(data[:i]) {
-				n, err := r.buf.Read(b[:i])
-				if err != nil {
-					return 0, err
-				}
-				if n != i {
-					return 0, fmt.Errorf("invalid UTF-8 encoding")
-				}
-				return n, nil
+				return r.buf.Read(b[:i])
 			}
 		}
+		if min(len(b), len(data)) >= utf8.UTFMax {
+			// More bytes cannot turn this into a character.
+			return 0, errs.New("invalid UTF-8 encoding").Wrap()
+		}
+		if r.err != nil {
+			// Everything readable has been returned.
+			if r.err == io.EOF && len(data) > 0 {
+				return 0, errs.New("invalid UTF-8 encoding").Wrap()
+			}
+			return 0, r.err
+		}
+		var n int
+		n, r.err = r.r.Read(b)
+		r.buf.Write(b[:n])
 	}
 }
 
 func (m *MessageApi) putErr(c *gin.Context, err error) {
+	// The upload may still be going on, and a kept-alive connection would read more of it before it sends the answer.
+	c.Header("Connection", "close")
 	c.JSON(http.StatusOK, apiresp.ParseError(err))
 }

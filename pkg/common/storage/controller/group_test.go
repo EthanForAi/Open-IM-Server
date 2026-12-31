@@ -424,12 +424,8 @@ func TestGroup_NumbersVersionsAndSearch(t *testing.T) {
 	require.ErrorIs(t, err, errCtrl)
 }
 
-// KNOWN ISSUE, current behavior.
-// The member hash covers every field of the members (mute time, role, nickname), so changing one
-// member must drop it, as UpdateGroupMembers does. It stays, and get_group_abstract_info returns an
-// old hash after a member was muted.
-func TestKnownIssue_ChangingOneMemberKeepsTheOldHash(t *testing.T) {
+func TestUpdateGroupMember_DropsTheMemberHash(t *testing.T) {
 	x := newGroupFixture("")
 	require.NoError(t, x.db.UpdateGroupMember(ctx0, "g1", "bob", map[string]any{"mute_end_time": 1}))
-	require.NotContains(t, x.cache.deleted, "hash g1")
+	require.Contains(t, x.cache.deleted, "hash g1")
 }

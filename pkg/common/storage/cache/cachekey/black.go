@@ -25,5 +25,5 @@ func GetBlackIDsKey(ownerUserID string) string {
 }
 
 func GetIsBlackIDsKey(possibleBlackUserID, userID string) string {
-	return IsBlackKey + userID + "-" + possibleBlackUserID
+	return IsBlackKey + userID + ":" + possibleBlackUserID
 }

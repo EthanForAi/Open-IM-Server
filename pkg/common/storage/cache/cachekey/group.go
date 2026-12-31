@@ -49,8 +49,10 @@ func GetGroupMemberIDsKey(groupID string) string {
 	return GroupMemberIDsKey + groupID
 }
 
+// GetGroupMemberInfoKey joins the IDs with ":", which user IDs cannot contain. "-" is allowed in both, so that member b-c
+// of group a and member c of group a-b would share one key.
 func GetGroupMemberInfoKey(groupID, userID string) string {
-	return GroupMemberInfoKey + groupID + "-" + userID
+	return GroupMemberInfoKey + groupID + ":" + userID
 }
 
 func GetGroupMemberNumKey(groupID string) string {

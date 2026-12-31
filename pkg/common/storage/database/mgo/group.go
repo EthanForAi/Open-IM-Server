@@ -18,6 +18,7 @@ import (
 	"context"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/database"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/model"
+	"regexp"
 	"time"
 
 	"github.com/openimsdk/protocol/constant"
@@ -80,7 +81,7 @@ func (g *GroupMgo) Search(ctx context.Context, keyword string, pagination pagina
 
 	// Perform the search with pagination and sorting
 	return mongoutil.FindPage[*model.Group](ctx, g.coll, bson.M{
-		"group_name": bson.M{"$regex": keyword},
+		"group_name": bson.M{"$regex": regexp.QuoteMeta(keyword)},
 		"status":     bson.M{"$ne": constant.GroupStatusDismissed},
 	}, pagination, opts)
 }
@@ -152,7 +153,7 @@ func (g *GroupMgo) SearchJoin(ctx context.Context, groupIDs []string, keyword st
 		"status":   bson.M{"$ne": constant.GroupStatusDismissed},
 	}
 	if keyword != "" {
-		filter["group_name"] = bson.M{"$regex": keyword}
+		filter["group_name"] = bson.M{"$regex": regexp.QuoteMeta(keyword)}
 	}
 	// Define the sorting options
 	opts := options.Find().SetSort(g.sortGroup())

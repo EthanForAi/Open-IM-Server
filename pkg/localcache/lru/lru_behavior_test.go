@@ -191,11 +191,7 @@ func TestExpirationLRU_FailureIsNotRemembered(t *testing.T) {
 	assert.Equal(t, 1, v)
 }
 
-// KNOWN ISSUE, current behavior. GetBatch loads without marking the keys as being loaded. If a key is changed or
-// deleted in the meantime, the older value from the load is stored on top and stays for the whole TTL. The online
-// cache works this way: a user who logs in during the load is treated as offline for up to 15 minutes. Get does
-// not have this problem.
-func TestKnownIssue_BatchLoadOverwritesANewerValue(t *testing.T) {
+func TestLRU_BatchLoadKeepsANewerValue(t *testing.T) {
 	eachLRU(t, func(t *testing.T, make lruMaker) {
 		x := make(10, time.Hour, time.Hour, &lruCounts{}, nil)
 		_, err := x.GetBatch([]string{"a"}, func([]string) (map[string]int, error) {
@@ -204,10 +200,61 @@ func TestKnownIssue_BatchLoadOverwritesANewerValue(t *testing.T) {
 		})
 		require.NoError(t, err)
 		v, _ := x.Get("a", noLRUFetch(t))
-		assert.Equal(t, 1, v, "should be 2")
+		assert.Equal(t, 2, v)
 	})
+}
+
+func TestLazyLRU_ChangesDuringABatchLoad(t *testing.T) {
+	for name, tc := range map[string]struct {
+		expired bool // the key is known, but has to be loaded again
+		change  func(x *LazyLRU[string, int])
+		want    int
+	}{
+		"not changed":           {false, func(*LazyLRU[string, int]) {}, 1},
+		"changed if known":      {false, func(x *LazyLRU[string, int]) { assert.True(t, x.SetHas("a", 2)) }, 2},
+		"loaded by someone":     {false, func(x *LazyLRU[string, int]) { _, _ = x.Get("a", func() (int, error) { return 2, nil }) }, 2},
+		"deleted":               {false, func(x *LazyLRU[string, int]) { x.Del("a") }, 3},
+		"expired, not changed":  {true, func(*LazyLRU[string, int]) {}, 1},
+		"expired, then changed": {true, func(x *LazyLRU[string, int]) { x.SetHas("a", 2) }, 2},
+		"expired, then deleted": {true, func(x *LazyLRU[string, int]) { x.Del("a") }, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := NewLazyLRU[string, int](10, time.Hour, time.Millisecond, &lruCounts{}, nil)
+			if tc.expired {
+				_, _ = x.Get("a", func() (int, error) { return 0, errLRUFetch })
+				time.Sleep(5 * time.Millisecond)
+			}
+			got, err := x.GetBatch([]string{"a"}, func([]string) (map[string]int, error) {
+				tc.change(x)
+				return map[string]int{"a": 1}, nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, 1, got["a"])
+			v, err := x.Get("a", func() (int, error) { return 3, nil })
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, v)
+		})
+	}
 }
 
 func TestLRU_InvalidSize(t *testing.T) {
 	assert.Panics(t, func() { NewLazyLRU[string, int](0, 0, 0, &lruCounts{}, nil) })
+}
+
+// Removing a key calls the eviction callback while Get may still be storing the loaded value. Run with -race.
+func TestLazyLRU_RemoveDuringLoadIsSafe(t *testing.T) {
+	x := NewLazyLRU[string, int](10, time.Hour, time.Hour, &lruCounts{}, func(string, int) {})
+	for range 1000 {
+		loading, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			v, err := x.Get("a", func() (int, error) { close(loading); return 1, nil })
+			assert.NoError(t, err)
+			assert.Equal(t, 1, v)
+		}()
+		<-loading
+		x.Del("a")
+		<-done
+		x.Del("a")
+	}
 }

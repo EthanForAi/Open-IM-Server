@@ -20,6 +20,9 @@ type UserState struct {
 	UserID  string
 	Online  []int32
 	Offline []int32
+
+	login  *Client   // the connection that came online, nil if the state is only reported again
+	logout []*Client // the connections behind Offline
 }
 
 type UserPlatform struct {
@@ -76,13 +79,26 @@ func (u *userMap) RecvSubChange(userID string, platformIDs []int32) bool {
 	if len(localPlatformIDs) == 0 {
 		return false
 	}
-	u.push(userID, result, nil)
+	u.report(result, UserState{UserID: userID})
 	return true
 }
 
-func (u *userMap) push(userID string, userPlatform *UserPlatform, offline []int32) bool {
+// push reports that the newest client logged in or, if logout is not nil, that these clients are gone.
+func (u *userMap) push(userID string, userPlatform *UserPlatform, logout []*Client) bool {
+	state := UserState{UserID: userID, logout: logout}
+	if logout == nil {
+		state.login = userPlatform.Clients[len(userPlatform.Clients)-1]
+	}
+	for _, client := range logout {
+		state.Offline = append(state.Offline, int32(client.PlatformID))
+	}
+	return u.report(userPlatform, state)
+}
+
+func (u *userMap) report(userPlatform *UserPlatform, state UserState) bool {
+	state.Online = userPlatform.PlatformIDs()
 	select {
-	case u.ch <- UserState{UserID: userID, Online: userPlatform.PlatformIDs(), Offline: offline}:
+	case u.ch <- state:
 		userPlatform.Time = time.Now()
 		return true
 	default:
@@ -141,7 +157,7 @@ func (u *userMap) DeleteClients(userID string, clients []*Client) (isDeleteUser 
 	if !ok {
 		return false
 	}
-	offline := make([]int32, 0, len(clients))
+	offline := make([]*Client, 0, len(clients))
 	deleteAddr := datautil.SliceSetAny(clients, func(client *Client) string {
 		return client.ctx.GetRemoteAddr()
 	})
@@ -149,7 +165,7 @@ func (u *userMap) DeleteClients(userID string, clients []*Client) (isDeleteUser 
 	result.Clients = result.Clients[:0]
 	for _, client := range tmp {
 		if _, delCli := deleteAddr[client.ctx.GetRemoteAddr()]; delCli {
-			offline = append(offline, int32(client.PlatformID))
+			offline = append(offline, client)
 		} else {
 			result.Clients = append(result.Clients, client)
 		}

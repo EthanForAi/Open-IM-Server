@@ -74,13 +74,25 @@ func (g *GzipCompressor) CompressWithPool(rawData []byte) ([]byte, error) {
 	return gzipBuffer.Bytes(), nil
 }
 
+// readDecompressed reads everything, but stops as soon as the content is larger than maxDecompressedSize.
+func readDecompressed(reader io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, maxDecompressedSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxDecompressedSize {
+		return nil, errs.New("decompressed message is too large", "limit", maxDecompressedSize)
+	}
+	return data, nil
+}
+
 func (g *GzipCompressor) DeCompress(compressedData []byte) ([]byte, error) {
 	buff := bytes.NewBuffer(compressedData)
 	reader, err := gzip.NewReader(buff)
 	if err != nil {
 		return nil, errs.WrapMsg(err, "GzipCompressor.DeCompress: NewReader creation failed")
 	}
-	decompressedData, err := io.ReadAll(reader)
+	decompressedData, err := readDecompressed(reader)
 	if err != nil {
 		return nil, errs.WrapMsg(err, "GzipCompressor.DeCompress: reading from gzip reader failed")
 	}
@@ -101,7 +113,7 @@ func (g *GzipCompressor) DecompressWithPool(compressedData []byte) ([]byte, erro
 		return nil, errs.WrapMsg(err, "GzipCompressor.DecompressWithPool: resetting gzip reader failed")
 	}
 
-	decompressedData, err := io.ReadAll(reader)
+	decompressedData, err := readDecompressed(reader)
 	if err != nil {
 		return nil, errs.WrapMsg(err, "GzipCompressor.DecompressWithPool: reading from pooled gzip reader failed")
 	}

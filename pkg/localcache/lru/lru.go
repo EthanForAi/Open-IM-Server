@@ -16,6 +16,18 @@ package lru
 
 import "github.com/hashicorp/golang-lru/v2/simplelru"
 
+// NotCached marks an error of fetch that says nothing about the key, for example because the request of one caller was
+// cancelled. Get returns err itself and does not keep it, so that the next caller loads the value again.
+func NotCached(err error) error {
+	return &notCachedError{err: err}
+}
+
+type notCachedError struct {
+	err error
+}
+
+func (e *notCachedError) Error() string { return e.err.Error() }
+
 type EvictCallback[K comparable, V any] simplelru.EvictCallback[K, V]
 
 type LRU[K comparable, V any] interface {

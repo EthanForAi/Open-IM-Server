@@ -59,6 +59,11 @@ func (ws *WsServer) webhookAfterUserOffline(ctx context.Context, after *config.A
 	ws.webhookClient.AsyncPost(ctx, req.GetCallbackCommand(), req, &cbapi.CallbackUserOfflineResp{}, after)
 }
 
+// afterUserKickOff does not wait: kicks run on the goroutine that handles all logins, and a full callback queue blocks.
+func (ws *WsServer) afterUserKickOff(client *Client) {
+	go ws.webhookAfterUserKickOff(client.ctx, &ws.msgGatewayConfig.WebhooksConfig.AfterUserKickOff, client.UserID, client.PlatformID)
+}
+
 func (ws *WsServer) webhookAfterUserKickOff(ctx context.Context, after *config.AfterConfig, userID string, platformID int) {
 	req := &cbapi.CallbackUserKickOffReq{
 		UserStatusCallbackReq: cbapi.UserStatusCallbackReq{

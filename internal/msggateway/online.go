@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -26,11 +27,11 @@ func (ws *WsServer) ChangeOnlineStatus(concurrent int) {
 	//const renewalTime = time.Second * 10
 	renewalTicker := time.NewTicker(renewalTime)
 
-	requestChs := make([]chan *pbuser.SetUserOnlineStatusReq, concurrent)
+	requestChs := make([]chan []UserState, concurrent)
 	changeStatus := make([][]UserState, concurrent)
 
 	for i := 0; i < concurrent; i++ {
-		requestChs[i] = make(chan *pbuser.SetUserOnlineStatusReq, 64)
+		requestChs[i] = make(chan []UserState, 64)
 		changeStatus[i] = make([]UserState, 0, 100)
 	}
 
@@ -52,9 +53,7 @@ func (ws *WsServer) ChangeOnlineStatus(concurrent int) {
 			changeStatus[i] = append(changeStatus[i], u)
 			status := changeStatus[i]
 			if len(status) == cap(status) {
-				req := &pbuser.SetUserOnlineStatusReq{
-					Status: datautil.Slice(status, local2pb),
-				}
+				req := slices.Clone(status)
 				changeStatus[i] = status[:0]
 				select {
 				case requestChs[i] <- req:
@@ -70,9 +69,7 @@ func (ws *WsServer) ChangeOnlineStatus(concurrent int) {
 			if len(status) == 0 {
 				continue
 			}
-			req := &pbuser.SetUserOnlineStatusReq{
-				Status: datautil.Slice(status, local2pb),
-			}
+			req := slices.Clone(status)
 			changeStatus[i] = status[:0]
 			select {
 			case requestChs[i] <- req:
@@ -84,30 +81,26 @@ func (ws *WsServer) ChangeOnlineStatus(concurrent int) {
 
 	var count atomic.Int64
 	operationIDPrefix := fmt.Sprintf("p_%d_", os.Getpid())
-	doRequest := func(req *pbuser.SetUserOnlineStatusReq) {
+	doRequest := func(states []UserState) {
 		opIdCtx := mcontext.SetOperationID(context.Background(), operationIDPrefix+strconv.FormatInt(count.Add(1), 10))
 		ctx, cancel := context.WithTimeout(opIdCtx, time.Second*5)
 		defer cancel()
-		if err := ws.userClient.SetUserOnlineStatus(ctx, req); err != nil {
+		if err := ws.userClient.SetUserOnlineStatus(ctx, &pbuser.SetUserOnlineStatusReq{Status: datautil.Slice(states, local2pb)}); err != nil {
 			log.ZError(ctx, "update user online status", err)
 		}
-		for _, ss := range req.Status {
-			for _, online := range ss.Online {
-				client, _, _ := ws.clients.Get(ss.UserID, int(online))
-				back := false
-				if len(client) > 0 {
-					back = client[0].IsBackground
-				}
-				ws.webhookAfterUserOnline(ctx, &ws.msgGatewayConfig.WebhooksConfig.AfterUserOnline, ss.UserID, int(online), back, ss.ConnID)
+		// The status carries all platforms of a user, the callbacks only the connections that changed.
+		for _, state := range states {
+			if c := state.login; c != nil {
+				ws.webhookAfterUserOnline(ctx, &ws.msgGatewayConfig.WebhooksConfig.AfterUserOnline, state.UserID, c.PlatformID, c.IsBackground, c.ctx.GetConnID())
 			}
-			for _, offline := range ss.Offline {
-				ws.webhookAfterUserOffline(ctx, &ws.msgGatewayConfig.WebhooksConfig.AfterUserOffline, ss.UserID, int(offline), ss.ConnID)
+			for _, c := range state.logout {
+				ws.webhookAfterUserOffline(ctx, &ws.msgGatewayConfig.WebhooksConfig.AfterUserOffline, state.UserID, c.PlatformID, c.ctx.GetConnID())
 			}
 		}
 	}
 
 	for i := 0; i < concurrent; i++ {
-		go func(ch <-chan *pbuser.SetUserOnlineStatusReq) {
+		go func(ch <-chan []UserState) {
 			for req := range ch {
 				doRequest(req)
 			}

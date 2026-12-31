@@ -62,7 +62,7 @@ func WithLazy() Option {
 }
 
 func WithLocalDisable() Option {
-	return WithLinkSlotNum(0)
+	return WithLocalSlotNum(0)
 }
 
 func WithLinkDisable() Option {

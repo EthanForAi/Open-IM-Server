@@ -73,7 +73,7 @@ func (u *UserApi) GetUsers(c *gin.Context) {
 func (u *UserApi) GetUsersOnlineStatus(c *gin.Context) {
 	var req msggateway.GetUsersOnlineStatusReq
 	if err := c.BindJSON(&req); err != nil {
-		apiresp.GinError(c, err)
+		apiresp.GinError(c, errs.ErrArgs.WithDetail(err.Error()).Wrap())
 		return
 	}
 	conns, err := u.discov.GetConns(c, u.config.MessageGateway)
@@ -151,6 +151,11 @@ func (u *UserApi) GetUsersOnlineTokenDetail(c *gin.Context) {
 		reply, err := msgClient.GetUsersOnlineStatus(c, &req)
 		if err != nil {
 			log.ZWarn(c, "GetUsersOnlineStatus rpc err", err)
+
+			if apiresp.ParseError(err).ErrCode == errs.NoPermissionError {
+				apiresp.GinError(c, err)
+				return
+			}
 			continue
 		} else {
 			wsResult = append(wsResult, reply.SuccessResult...)

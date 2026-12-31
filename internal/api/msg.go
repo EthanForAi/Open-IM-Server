@@ -234,11 +234,11 @@ func (m *MessageApi) getSendMsgReq(c *gin.Context, req apistruct.SendMsg) (sendM
 		return nil, errs.WrapMsg(errs.ErrArgs, "unsupported content type", "contentType", req.ContentType)
 	}
 	if err := mapstructure.WeakDecode(req.Content, data); err != nil {
-		return nil, errs.WrapMsg(err, "failed to decode message content")
+		return nil, errs.ErrArgs.WrapMsg("failed to decode message content", "err", err.Error())
 	}
 	log.ZDebug(c, "getSendMsgReq", "decodedContent", data)
 	if err := m.validate.Struct(data); err != nil {
-		return nil, errs.WrapMsg(err, "validation error")
+		return nil, errs.ErrArgs.WrapMsg("invalid message content", "err", err.Error())
 	}
 	return m.newUserSendMsgReq(c, &req, data), nil
 }
@@ -326,9 +326,8 @@ func (m *MessageApi) SendMessage(c *gin.Context) {
 	})
 
 	if err != nil {
-		// Log the error if updating the status fails.
-		apiresp.GinError(c, err)
-		return
+		// The message has been sent. With an error answer the caller would send it again.
+		log.ZWarn(c, "SetSendMsgStatus failed", err, "serverMsgID", respPb.ServerMsgID)
 	}
 
 	// Respond with a success message and the response payload.
@@ -541,8 +540,8 @@ func (m *MessageApi) SendSimpleMessage(c *gin.Context) {
 	})
 
 	if err != nil {
-		apiresp.GinError(c, err)
-		return
+		// The message has been sent. With an error answer the caller would send it again.
+		log.ZWarn(c, "SetSendMsgStatus failed", err, "serverMsgID", respPb.ServerMsgID)
 	}
 
 	m.ginRespSendMsg(c, &msg.SendMsgReq{MsgData: sendReq.MsgData}, &msg.SendMsgResp{

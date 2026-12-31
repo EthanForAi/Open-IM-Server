@@ -32,7 +32,7 @@ func GetTwoWayFriendsIDsKey(ownerUserID string) string {
 }
 
 func GetFriendKey(ownerUserID, friendUserID string) string {
-	return FriendKey + ownerUserID + "-" + friendUserID
+	return FriendKey + ownerUserID + ":" + friendUserID
 }
 
 func GetFriendMaxVersionKey(ownerUserID string) string {
@@ -40,7 +40,7 @@ func GetFriendMaxVersionKey(ownerUserID string) string {
 }
 
 func GetIsFriendKey(possibleFriendUserID, userID string) string {
-	return IsFriendKey + possibleFriendUserID + "-" + userID
+	return IsFriendKey + possibleFriendUserID + ":" + userID
 }
 
 //func GetFriendSyncSortUserIDsKey(ownerUserID string, count int) string {

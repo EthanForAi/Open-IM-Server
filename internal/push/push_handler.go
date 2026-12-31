@@ -91,6 +91,10 @@ func (c *ConsumerHandler) HandleMs2PsChat(ctx context.Context, msg []byte) {
 		log.ZError(ctx, "push Unmarshal msg err", err, "msg", string(msg))
 		return
 	}
+	if msgFromMQ.MsgData == nil {
+		log.ZError(ctx, "push msg is empty", nil)
+		return
+	}
 
 	sec := msgFromMQ.MsgData.SendTime / 1000
 	nowSec := timeutil.GetCurrentTimestampBySecond()
@@ -149,7 +153,7 @@ func (c *ConsumerHandler) Push2User(ctx context.Context, userIDs []string, msg *
 
 	for _, v := range wsResults {
 		//message sender do not need offline push
-		if msg.SendID == v.UserID {
+		if msg.SendID == v.UserID && msg.SendID != msg.RecvID {
 			continue
 		}
 		//receiver online push success
@@ -198,7 +202,9 @@ func (c *ConsumerHandler) GetConnsAndOnlinePush(ctx context.Context, msg *sdkws.
 	}
 	onlineUserIDs, offlineUserIDs, err := c.onlineCache.GetUsersOnline(ctx, pushToUserIDs)
 	if err != nil {
-		return nil, err
+		// The gateways know their own connections: let them try everybody and report who was not reached.
+		log.ZWarn(ctx, "get online state failed, push to all users", err, "userIDs length", len(pushToUserIDs))
+		onlineUserIDs, offlineUserIDs = pushToUserIDs, nil
 	}
 
 	log.ZDebug(ctx, "GetConnsAndOnlinePush online cache", "sendID", msg.SendID, "recvID", msg.RecvID, "groupID", msg.GroupID, "sessionType", msg.SessionType, "clientMsgID", msg.ClientMsgID, "serverMsgID", msg.ServerMsgID, "offlineUserIDs", offlineUserIDs, "onlineUserIDs", onlineUserIDs)
@@ -295,7 +301,7 @@ func (c *ConsumerHandler) groupMessagesHandler(ctx context.Context, groupID stri
 			if unmarshalNotificationElem(msg.Content, &tips) != nil {
 				return err
 			}
-			if err = c.DeleteMemberAndSetConversationSeq(ctx, groupID, []string{tips.QuitUser.UserID}); err != nil {
+			if err := c.DeleteMemberAndSetConversationSeq(ctx, groupID, []string{tips.QuitUser.UserID}); err != nil {
 				log.ZError(ctx, "MemberQuitNotification DeleteMemberAndSetConversationSeq", err, "groupID", groupID, "userID", tips.QuitUser.UserID)
 			}
 			*pushToUserIDs = append(*pushToUserIDs, tips.QuitUser.UserID)
@@ -305,30 +311,28 @@ func (c *ConsumerHandler) groupMessagesHandler(ctx context.Context, groupID stri
 				return err
 			}
 			kickedUsers := datautil.Slice(tips.KickedUserList, func(e *sdkws.GroupMemberFullInfo) string { return e.UserID })
-			if err = c.DeleteMemberAndSetConversationSeq(ctx, groupID, kickedUsers); err != nil {
+			if err := c.DeleteMemberAndSetConversationSeq(ctx, groupID, kickedUsers); err != nil {
 				log.ZError(ctx, "MemberKickedNotification DeleteMemberAndSetConversationSeq", err, "groupID", groupID, "userIDs", kickedUsers)
 			}
 
 			*pushToUserIDs = append(*pushToUserIDs, kickedUsers...)
-		case constant.GroupDismissedNotification:
-			if msgprocessor.IsNotification(msgprocessor.GetConversationIDByMsg(msg)) {
-				var tips sdkws.GroupDismissedTips
-				if unmarshalNotificationElem(msg.Content, &tips) != nil {
-					return err
-				}
-				log.ZDebug(ctx, "GroupDismissedNotificationInfo****", "groupID", groupID, "num", len(*pushToUserIDs), "list", pushToUserIDs)
-				if len(c.config.Share.IMAdminUser.UserIDs) > 0 {
-					ctx = mcontext.WithOpUserIDContext(ctx, c.config.Share.IMAdminUser.UserIDs[0])
-				}
-				defer func(groupID string) {
-					if err := c.groupClient.DismissGroup(ctx, groupID, true); err != nil {
-						log.ZError(ctx, "DismissGroup Notification clear members", err, "groupID", groupID)
-					}
-				}(groupID)
-			}
 		}
 	}
-	return err
+	// The webhook may name the receivers, but a dismissed group has to be cleaned up all the same.
+	if msg.ContentType == constant.GroupDismissedNotification && msgprocessor.IsNotification(msgprocessor.GetConversationIDByMsg(msg)) {
+		var tips sdkws.GroupDismissedTips
+		if unmarshalNotificationElem(msg.Content, &tips) != nil {
+			return nil
+		}
+		log.ZDebug(ctx, "GroupDismissedNotificationInfo****", "groupID", groupID, "num", len(*pushToUserIDs), "list", pushToUserIDs)
+		if len(c.config.Share.IMAdminUser.UserIDs) > 0 {
+			ctx = mcontext.WithOpUserIDContext(ctx, c.config.Share.IMAdminUser.UserIDs[0])
+		}
+		if err := c.groupClient.DismissGroup(ctx, groupID, true); err != nil {
+			log.ZError(ctx, "DismissGroup Notification clear members", err, "groupID", groupID)
+		}
+	}
+	return nil
 }
 
 func (c *ConsumerHandler) offlinePushMsg(ctx context.Context, msg *sdkws.MsgData, offlinePushUserIDs []string) error {

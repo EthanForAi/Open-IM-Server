@@ -142,7 +142,12 @@ func (c *conversationDatabase) SetUsersConversationFieldTx(ctx context.Context, 
 			if err != nil {
 				return err
 			}
-			cache = cache.DelConversationIDs(NotUserIDs...).DelUserConversationIDsHash(NotUserIDs...).DelConversations(conversation.ConversationID, NotUserIDs...)
+			cache = cache.DelConversationIDs(NotUserIDs...).DelUserConversationIDsHash(NotUserIDs...).
+				DelUsersConversation(conversation.ConversationID, NotUserIDs...).
+				DelConversationVersionUserIDs(NotUserIDs...).
+				DelConversationNotReceiveMessageUserIDs(conversation.ConversationID).
+				DelConversationNotNotifyMessageUserIDs(NotUserIDs...).
+				DelUserPinnedConversations(NotUserIDs...)
 		}
 		return cache.ChainExecDel(ctx)
 	})
@@ -258,6 +263,7 @@ func (c *conversationDatabase) SetUserConversations(ctx context.Context, ownerUs
 	return c.tx.Transaction(ctx, func(ctx context.Context) error {
 		cache := c.cache.CloneConversationCache()
 		cache = cache.DelConversationVersionUserIDs(ownerUserID).
+			DelConversationNotReceiveMessageUserIDs(datautil.Slice(conversations, func(e *relationtb.Conversation) string { return e.ConversationID })...).
 			DelConversationNotNotifyMessageUserIDs(ownerUserID).
 			DelUserPinnedConversations(ownerUserID)
 
@@ -301,8 +307,7 @@ func (c *conversationDatabase) SetUserConversations(ctx context.Context, ownerUs
 				return err
 			}
 			cache = cache.DelConversationIDs(ownerUserID).
-				DelUserConversationIDsHash(ownerUserID).
-				DelConversationNotReceiveMessageUserIDs(datautil.Slice(notExistConversations, func(e *relationtb.Conversation) string { return e.ConversationID })...)
+				DelUserConversationIDsHash(ownerUserID)
 		}
 		return cache.ChainExecDel(ctx)
 	})
@@ -335,7 +340,8 @@ func (c *conversationDatabase) CreateGroupChatConversation(ctx context.Context, 
 			conversations = append(conversations, &conversation)
 			cache = cache.DelConversations(v, conversationID).DelConversationNotReceiveMessageUserIDs(conversationID)
 		}
-		cache = cache.DelConversationIDs(notExistUserIDs...).DelUserConversationIDsHash(notExistUserIDs...)
+		cache = cache.DelConversationIDs(notExistUserIDs...).DelUserConversationIDsHash(notExistUserIDs...).
+			DelConversationVersionUserIDs(userIDs...)
 		if len(conversations) > 0 {
 			err = c.conversationDB.Create(ctx, conversations)
 			if err != nil {

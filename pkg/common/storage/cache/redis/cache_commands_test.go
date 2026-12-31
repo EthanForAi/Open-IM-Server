@@ -507,12 +507,14 @@ func TestCacheStream_Append(t *testing.T) {
 	rdb, mock := redismock.NewClientMock()
 	c := NewStreamMsg(rdb)
 	packets := map[string]string{"i_3": "x", "i_4": "y"}
+	mock.ExpectHExists(key, "sendUserID").SetVal(true)
 	expectAppend(mock, key, packets, "i_3", "i_4")
 	mock.ExpectHMGet(key, "sendUserID", "recvID", "sessionType").SetVal([]any{"alice", "bob", "1"})
 	msg, err := c.AppendStreamMsg(cacheCtx, "c", "m", 3, []string{"x", "y"}, true, false)
 	require.NoError(t, err)
 	require.Equal(t, &cache.StreamMsg{SendUserID: "alice", RecvID: "bob", SessionType: 1}, msg)
 
+	mock.ExpectHExists(key, "sendUserID").SetVal(true)
 	expectAppend(mock, key, packets)
 	mock.ExpectHGetAll(key).SetVal(streamFields(map[string]string{"i_0": "a", "isEnd": "1"}))
 	msg, err = c.AppendStreamMsg(cacheCtx, "c", "m", 1, nil, true, true)
@@ -523,24 +525,14 @@ func TestCacheStream_Append(t *testing.T) {
 	require.Error(t, err)
 }
 
-// KNOWN ISSUE, current behavior.
-// Appending to a stream message that expired or never existed must change nothing. The packets are
-// written before the check, so a message without sender and session type is left behind for 24
-// hours, and reading it fails with a parse error in place of "not found".
-func TestKnownIssue_AppendingToAnUnknownStreamLeavesABrokenOne(t *testing.T) {
+func TestCacheStream_AppendToAnUnknownMessageWritesNothing(t *testing.T) {
 	key := cachekey.GetStreamMsgKey("c", "m")
 	rdb, mock := redismock.NewClientMock()
 	c := NewStreamMsg(rdb)
-	expectAppend(mock, key, map[string]string{"i_0": "x"}, "i_0")
-	mock.ExpectHMGet(key, "sendUserID", "recvID", "sessionType").SetVal([]any{nil, nil, nil})
+	mock.ExpectHExists(key, "sendUserID").SetVal(false) // any other command fails, nothing else is expected
 	_, err := c.AppendStreamMsg(cacheCtx, "c", "m", 0, []string{"x"}, true, false)
-	require.True(t, errs.ErrRecordNotFound.Is(err))
-	require.NoError(t, mock.ExpectationsWereMet(), "the packet was written all the same")
-
-	mock.ExpectHGetAll(key).SetVal(map[string]string{"i_0": "x", "isEnd": "1", "updateTime": "123"})
-	_, err = c.GetStreamMsg(cacheCtx, "c", "m")
-	require.Error(t, err)
-	require.False(t, errs.ErrRecordNotFound.Is(err))
+	require.True(t, errs.ErrRecordNotFound.Is(err), "got %v", err)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 // ---- lock ----

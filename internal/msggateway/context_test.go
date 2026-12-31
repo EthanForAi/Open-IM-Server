@@ -68,6 +68,8 @@ func TestParseConnArgs_Rejections(t *testing.T) {
 		"platformID zero":         func(q url.Values) { q.Set("platformID", "0") },
 		"platformID negative":     func(q url.Values) { q.Set("platformID", "-1") },
 		"platformID above range":  func(q url.Values) { q.Set("platformID", "13") },
+		"missing isBackground":    func(q url.Values) { q.Del("isBackground") },
+		"isBackground not a bool": func(q url.Values) { q.Set("isBackground", "maybe") },
 		"unknown sdkType":         func(q url.Values) { q.Set("sdkType", "java") },
 		"isMsgResp not a bool":    func(q url.Values) { q.Set("isMsgResp", "maybe") },
 		"v is not base64":         func(q url.Values) { q.Set("v", "***") },
@@ -118,19 +120,23 @@ func TestParseConnArgs_PlatformBoundsAndDefaults(t *testing.T) {
 	assert.False(t, c.GetCompression(), "only gzip is supported")
 }
 
-// KNOWN ISSUE, current behavior. A missing or invalid isBackground is an argument error (1602) like every
-// other bad handshake parameter, but the raw parse error is returned and the client sees ServerInternalError.
-func TestKnownIssue_BadIsBackgroundIsReportedAsServerError(t *testing.T) {
-	for _, v := range []string{"", "maybe"} {
-		q := validConnQuery()
-		q.Set("isBackground", v)
-		err := connCtxOf(q, nil).ParseEssentialArgs()
-		require.Error(t, err)
-		assert.False(t, servererrs.ErrConnArgsErr.Is(err))
-		rec := httptest.NewRecorder()
-		httpError(&UserConnContext{RespWriter: rec, info: &UserConnContextInfo{}}, err)
-		assert.Contains(t, rec.Body.String(), `"errCode":500`)
-	}
+// A browser cannot read the HTTP answer of a failed upgrade, so isMsgResp must be known even if other arguments are bad.
+func TestParseConnArgs_IsMsgRespIsKnownForRejectedArguments(t *testing.T) {
+	q := validConnQuery()
+	q.Set("isMsgResp", "true")
+	q.Set("platformID", "ios")
+	c := connCtxOf(q, nil)
+	require.Error(t, c.ParseEssentialArgs())
+	assert.True(t, c.ShouldSendResp())
+
+	c = connCtxOf(jsonConnQuery(map[string]any{"sendResponse": true}), nil)
+	require.Error(t, c.ParseEssentialArgs())
+	assert.True(t, c.ShouldSendResp())
+
+	q.Del("isMsgResp")
+	c = connCtxOf(q, nil)
+	require.Error(t, c.ParseEssentialArgs())
+	assert.False(t, c.ShouldSendResp())
 }
 
 func TestConnContext_ValuesReachTheRPCLayer(t *testing.T) {

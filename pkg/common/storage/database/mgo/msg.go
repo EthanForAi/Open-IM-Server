@@ -3,6 +3,7 @@ package mgo
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"time"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -70,6 +71,12 @@ func (m *MsgMgo) PushUnique(ctx context.Context, docID string, index int64, key 
 		},
 	}
 	return mongoutil.UpdateOneResult(ctx, m.coll, filter, update)
+}
+
+// conversationDocs matches the documents of one conversation. IDs may contain characters with a meaning in a regular
+// expression: without quoting, "si_a.b_c" also matches the conversation "si_axb_c" of other users.
+func conversationDocs(conversationID string) primitive.Regex {
+	return primitive.Regex{Pattern: "^" + regexp.QuoteMeta(conversationID) + ":"}
 }
 
 func (m *MsgMgo) FindOneByDocID(ctx context.Context, docID string) (*model.MsgDocModel, error) {
@@ -205,7 +212,7 @@ func (m *MsgMgo) GetMsgDocModelByIndex(ctx context.Context, conversationID strin
 		return nil, errs.ErrArgs.WrapMsg("mongo sort must be 1 or -1")
 	}
 	opt := options.Find().SetSkip(index).SetSort(bson.M{"_id": sort}).SetLimit(1)
-	filter := bson.M{"doc_id": primitive.Regex{Pattern: fmt.Sprintf("^%s:", conversationID)}}
+	filter := bson.M{"doc_id": conversationDocs(conversationID)}
 	msgs, err := mongoutil.Find[*model.MsgDocModel](ctx, m.coll, filter, opt)
 	if err != nil {
 		return nil, err
@@ -955,9 +962,7 @@ func (m *MsgMgo) GetLastMessageSeqByTime(ctx context.Context, conversationID str
 	pipeline := []bson.M{
 		{
 			"$match": bson.M{
-				"doc_id": bson.M{
-					"$regex": fmt.Sprintf("^%s:", conversationID),
-				},
+				"doc_id": conversationDocs(conversationID),
 			},
 		},
 		{
@@ -1007,9 +1012,7 @@ func (m *MsgMgo) GetLastMessage(ctx context.Context, conversationID string) (*mo
 	pipeline := []bson.M{
 		{
 			"$match": bson.M{
-				"doc_id": bson.M{
-					"$regex": fmt.Sprintf("^%s:", conversationID),
-				},
+				"doc_id": conversationDocs(conversationID),
 			},
 		},
 		{

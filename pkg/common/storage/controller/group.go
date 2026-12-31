@@ -442,7 +442,7 @@ func (g *groupDatabase) UpdateGroupMember(ctx context.Context, groupID string, u
 			return err
 		}
 		c := g.cache.CloneGroupCache()
-		c = c.DelGroupMembersInfo(groupID, userID)
+		c = c.DelGroupMembersInfo(groupID, userID).DelGroupMembersHash(groupID)
 		if g.groupMemberDB.IsUpdateRoleLevel(data) {
 			c = c.DelGroupAllRoleLevel(groupID).DelGroupMemberIDs(groupID)
 		}

@@ -40,6 +40,7 @@ import (
 	"github.com/openimsdk/protocol/sdkws"
 	"github.com/openimsdk/tools/errs"
 	"github.com/openimsdk/tools/log"
+	"github.com/openimsdk/tools/mcontext"
 	"github.com/openimsdk/tools/utils/datautil"
 )
 
@@ -681,15 +682,16 @@ func (db *commonMsgDatabase) FindOneByDocIDs(ctx context.Context, conversationID
 			log.ZWarn(ctx, "seq not found for conversationID", errs.New("seq not found for conversation"), "conversationID", conversationID)
 			continue
 		}
-		docID := db.msgTable.GetDocID(conversationID, seq)
-		msgs, err := db.msgDocDatabase.FindOneByDocID(ctx, docID)
+		// Read like a pull of the user: revoked, deleted and invisible messages must not show their content.
+		_, _, msgs, err := db.GetMsgBySeqs(ctx, mcontext.GetOpUserID(ctx), conversationID, []int64{seq})
 		if err != nil {
-			log.ZWarn(ctx, "FindOneByDocID failed", err, "conversationID", conversationID, "docID", docID, "seq", seq)
+			log.ZWarn(ctx, "GetMsgBySeqs failed", err, "conversationID", conversationID, "seq", seq)
 			continue
 		}
-
-		index := db.msgTable.GetMsgIndex(seq)
-		totalMsgs[conversationID] = convert.MsgDB2Pb(msgs.Msg[index].Msg)
+		if len(msgs) == 0 || msgs[0].Status == constant.MsgStatusHasDeleted {
+			continue
+		}
+		totalMsgs[conversationID] = msgs[0]
 	}
 	return totalMsgs, nil
 }

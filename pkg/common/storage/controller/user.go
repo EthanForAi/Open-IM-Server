@@ -124,6 +124,7 @@ func (u *userDatabase) InitOnce(ctx context.Context, users []*model.User) error 
 				return err
 			}
 		}
+		return u.cache.DelUsersInfo(datautil.Slice(update, func(e *model.User) string { return e.UserID })...).ChainExecDel(ctx)
 	}
 
 	return nil

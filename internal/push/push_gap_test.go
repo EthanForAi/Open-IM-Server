@@ -291,15 +291,12 @@ func TestPushGroup_BrokenMembershipNotificationStillReachesMembers(t *testing.T)
 	}
 }
 
-// KNOWN ISSUE, current behavior.
-// The max seq is only a side task here (the group service sets it too) and its failure is logged as
-// if the push went on. The error is still returned, so neither the members nor the kicked users
-// learn about the kick until their next sync.
-func TestKnownIssue_KickIsNotPushedWhenMaxSeqCannotBeSet(t *testing.T) {
+// Setting the max seq is only a side task here (the group service sets it too).
+func TestPushGroup_KickIsPushedWhenMaxSeqCannotBeSet(t *testing.T) {
 	f := newPushFixture("bob", "erin", "frank")
 	f.h.conversationClient = &rpcli.ConversationClient{ConversationClient: gapBrokenConv{}}
 	f.handle(t, gapKick(t))
-	require.Empty(t, f.online.pushed)
+	require.ElementsMatch(t, []string{"bob", "erin", "frank"}, f.online.pushed)
 }
 
 func gapDismissFixture(online ...string) (*pushFixture, *gapDismissRPC) {
@@ -603,35 +600,36 @@ func TestKnownIssue_AtMessageHasAnEmptyOfflinePush(t *testing.T) {
 	require.Empty(t, vendor.title+vendor.content)
 }
 
-// KNOWN ISSUE, current behavior.
-// A message to oneself that was delivered online must not trigger a vendor push. The result of the
-// sender is skipped, so the sender's phone always gets one.
-func TestKnownIssue_MessageToSelfIsAlsoPushedOffline(t *testing.T) {
-	f := newPushFixture("alice")
-	m := singleMsg(nil)
-	m.RecvID = "alice"
-	f.handle(t, m)
-	require.Equal(t, []string{"alice"}, f.online.pushed)
-	require.Equal(t, []string{"alice"}, f.offline.userIDs)
+func TestPushSingle_ToSelfIsPushedOfflineOnlyWhenNotDelivered(t *testing.T) {
+	for _, unreachable := range []bool{false, true} {
+		f := newPushFixture("alice")
+		f.online.unreachable["alice"] = unreachable
+		m := singleMsg(nil)
+		m.RecvID = "alice"
+		f.handle(t, m)
+		require.Equal(t, []string{"alice"}, f.online.pushed)
+		if unreachable {
+			require.Equal(t, []string{"alice"}, f.offline.userIDs)
+		} else {
+			require.Empty(t, f.offline.userIDs)
+		}
+	}
 }
 
-// KNOWN ISSUE, current behavior.
-// When the beforeGroupOnlinePush webhook names the receivers, a dismissed group must still be
-// cleaned up. The cleanup is skipped and the members stay in the group.
-func TestKnownIssue_WebhookReceiversSkipTheDismissCleanup(t *testing.T) {
+func TestPushGroup_DismissCleanupRunsWhenTheWebhookNamesTheReceivers(t *testing.T) {
 	f, rpc := gapDismissFixture("bob")
 	newGapWebhook(t, f, map[string]string{callbackstruct.CallbackBeforeGroupOnlinePushCommand: `{"userIDList":["alice","bob"]}`})
 	f.handle(t, gapNotification(t, constant.GroupDismissedNotification, &sdkws.GroupDismissedTips{}))
 	require.Equal(t, []string{"bob"}, f.online.pushed)
-	require.Nil(t, rpc.req)
+	require.NotNil(t, rpc.req)
+	require.Equal(t, "g1", rpc.req.GroupID)
+	require.True(t, rpc.req.DeleteMember)
 }
 
-// KNOWN ISSUE, current behavior.
-// An empty queue entry must be skipped like any other broken entry. It panics, and nothing in the
-// consumer recovers, so the push service stops.
-func TestKnownIssue_EmptyQueueMessagePanics(t *testing.T) {
+func TestPush_EmptyQueueMessageIsSkipped(t *testing.T) {
 	f := newPushFixture("bob")
-	require.Panics(t, func() { f.h.HandleMs2PsChat(context.Background(), nil) })
+	require.NotPanics(t, func() { f.h.HandleMs2PsChat(context.Background(), nil) })
+	require.Empty(t, f.online.pushed)
 }
 
 // KNOWN ISSUE, current behavior.

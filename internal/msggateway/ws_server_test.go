@@ -185,22 +185,31 @@ func TestHandshake_ConnectionLimitBoundary(t *testing.T) {
 	assert.Len(t, auth.parsed, 1, "no work is done for a rejected connection")
 }
 
-// KNOWN ISSUE, current behavior. A browser cannot read the HTTP answer of a failed upgrade, therefore isMsgResp
-// asks for the error over the socket. The connection limit and the argument check run before isMsgResp is known,
-// so these errors still come as HTTP and a web client only sees "connection failed".
-func TestKnownIssue_LimitAndArgumentErrorsIgnoreIsMsgResp(t *testing.T) {
-	_, _, dial := newGwHTTP(t, WithMaxConnNum(0))
+// A browser cannot read the HTTP answer of a failed upgrade, therefore isMsgResp asks for the error over the socket.
+func TestHandshake_LimitAndArgumentErrorsAreSentOverTheSocketWhenAsked(t *testing.T) {
+	expect := func(h gwHandshake, code string) {
+		t.Helper()
+		require.NoError(t, h.err)
+		_, b, err := h.conn.ReadMessage()
+		require.NoError(t, err)
+		assert.Contains(t, string(b), code)
+		_, _, err = h.conn.ReadMessage()
+		assert.Error(t, err, "then the connection is closed")
+	}
+	ws, _, dial := newGwHTTP(t, WithMaxConnNum(0))
 	q := webQuery("good")
 	q.Set("isMsgResp", "true")
-	h := dial(q)
-	assert.Error(t, h.err)
-	assert.Contains(t, h.body, `"errCode":1601`)
+	expect(dial(q), `"errCode":1601`)
+	assert.Empty(t, ws.registerChan)
 
-	_, _, dial = newGwHTTP(t)
+	ws, _, dial = newGwHTTP(t)
 	q.Set("sdkType", "java")
-	h = dial(q)
-	assert.Error(t, h.err)
-	assert.Contains(t, h.body, `"errCode":1602`)
+	expect(dial(q), `"errCode":1602`)
+	q = webQuery("good")
+	q.Set("isMsgResp", "true")
+	q.Set("platformID", "web")
+	expect(dial(q), `"errCode":1602`)
+	assert.Empty(t, ws.registerChan)
 }
 
 func paddedGwFrame(size int) []byte {
@@ -383,45 +392,40 @@ func TestRegisterClient_TellsTheOtherNodes(t *testing.T) {
 	loginGw(ws, "alice", constant.IOSPlatformID, "1")
 	want := &msggateway.MultiTerminalLoginCheckReq{UserID: "alice", PlatformID: 1, Token: "1"}
 	for _, n := range []*gwNode{peer, broken} {
-		require.Len(t, n.calls, 1)
+		require.Eventually(t, func() bool { n.mu.Lock(); defer n.mu.Unlock(); return len(n.calls) == 1 }, gwWait, time.Millisecond)
 		assert.True(t, proto.Equal(want, n.calls[0]))
 	}
 	assert.Empty(t, self.calls)
 
-	// Alone in the cluster, and with discovery down, the login still works.
+	// Alone in the cluster nobody is told, and with discovery down the error is reported.
+	bob, _ := newGwClient(ws, "bob", constant.IOSPlatformID, "2")
 	d.conns = []grpc.ClientConnInterface{self}
-	loginGw(ws, "bob", constant.IOSPlatformID, "2")
+	assert.NoError(t, ws.sendUserOnlineInfoToOtherNode(context.Background(), bob))
 	d.err = errGwDownstream
-	loginGw(ws, "carol", constant.IOSPlatformID, "3")
+	assert.ErrorIs(t, ws.sendUserOnlineInfoToOtherNode(context.Background(), bob), errGwDownstream)
 	assert.Empty(t, self.calls)
-	assert.EqualValues(t, 3, ws.onlineUserNum.Load())
+	assert.EqualValues(t, 1, ws.onlineUserNum.Load())
 }
 
-// KNOWN ISSUE, current behavior. Logins and disconnects are handled by one goroutine, and it waits for the other
-// gateway nodes without a deadline. One node that hangs therefore stops every login and disconnect on this node.
-// The call needs a timeout, or must not run on the registration goroutine.
-func TestKnownIssue_HangingPeerNodeBlocksRegistration(t *testing.T) {
+// Logins and disconnects are handled by one goroutine. A gateway node that hangs must not stop it.
+func TestRegisterClient_HangingPeerNodeDoesNotBlockRegistration(t *testing.T) {
 	ws, _ := newGwWsServer(constant.DefalutNotKick)
 	ws.msgGatewayConfig.Discovery.Enable = "etcd"
-	entered, release := make(chan bool, 1), make(chan struct{})
+	entered, release := make(chan time.Time, 1), make(chan struct{})
 	peer := &gwNode{invoke: func(ctx context.Context) error {
-		_, deadline := ctx.Deadline()
+		deadline, _ := ctx.Deadline()
 		entered <- deadline
 		<-release
 		return nil
 	}}
+	defer close(release)
 	ws.disCov = &gwDiscovery{conns: []grpc.ClientConnInterface{peer}}
 	c, _ := newGwClient(ws, "alice", constant.IOSPlatformID, "1")
+	start := time.Now()
 	done := make(chan struct{})
 	go func() { defer close(done); ws.registerClient(c) }()
-	assert.False(t, <-entered, "the call has no deadline")
-	select {
-	case <-done:
-		t.Fatal("registration no longer waits for the peer: update this test")
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	<-done
+	nextGw(t, done)
+	assert.WithinRange(t, nextGw(t, entered), start, time.Now().Add(notifyNodesTimeout), "the call ends by itself")
 }
 
 func TestSetDiscoveryRegistry_ConnectsTheServices(t *testing.T) {

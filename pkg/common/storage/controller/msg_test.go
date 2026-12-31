@@ -18,6 +18,7 @@ import (
 	pbmsg "github.com/openimsdk/protocol/msg"
 	"github.com/openimsdk/protocol/sdkws"
 	"github.com/openimsdk/tools/errs"
+	"github.com/openimsdk/tools/mcontext"
 )
 
 // msgStore is one conversation: messages by seq, visible limits and the calls that changed it.
@@ -60,8 +61,8 @@ func copyMsg(m *model.MsgInfoModel) *model.MsgInfoModel {
 	return &res
 }
 
-func (s *msgStore) GetMessageBySeqs(_ context.Context, _ string, seqs []int64) ([]*model.MsgInfoModel, error) {
-	if s.failAt == "GetMessageBySeqs" {
+func (s *msgStore) GetMessageBySeqs(_ context.Context, id string, seqs []int64) ([]*model.MsgInfoModel, error) {
+	if s.failAt == "GetMessageBySeqs" || id == "broken" {
 		return nil, errCtrl
 	}
 	res := []*model.MsgInfoModel{}
@@ -543,7 +544,8 @@ func TestSearchMessage_ShowsReadAndRevokedState(t *testing.T) {
 
 func TestFindOneByDocIDs_SkipsUnknownConversations(t *testing.T) {
 	s := newMsgStore(3)
-	msgs, err := s.db().FindOneByDocIDs(ctx0, []string{"c", "no-seq", "no-doc"}, map[string]int64{"c": 2, "no-doc": 1})
+	delete(s.msgs, 1)
+	msgs, err := s.db().FindOneByDocIDs(ctx0, []string{"c", "no-seq", "no-msg", "broken"}, map[string]int64{"c": 2, "no-msg": 1, "broken": 2})
 	require.NoError(t, err)
 	require.Len(t, msgs, 1)
 	require.Equal(t, "m2", msgs["c"].ClientMsgID)
@@ -630,14 +632,23 @@ func TestKnownIssue_LastMessageIsVisibleToAKickedMember(t *testing.T) {
 	require.Empty(t, visible, "the normal way of reading refuses the same message")
 }
 
-// KNOWN ISSUE, current behavior.
-// The conversation list preview must not show a revoked message. FindOneByDocIDs returns the raw
-// stored message, so its text is still there.
-func TestKnownIssue_ConversationPreviewShowsRevokedText(t *testing.T) {
-	s := newMsgStore(3)
-	s.msgs[3].Revoke = &model.RevokeModel{UserID: "bob"}
-	msgs, err := s.db().FindOneByDocIDs(ctx0, []string{"c"}, map[string]int64{"c": 3})
-	require.NoError(t, err)
-	require.Equal(t, "text 3", string(msgs["c"].Content))
-	require.EqualValues(t, constant.Text, msgs["c"].ContentType)
+func TestFindOneByDocIDs_HidesWhatTheUserMayNotRead(t *testing.T) {
+	ctx := mcontext.WithOpUserIDContext(ctx0, "alice")
+	find := func(change func(*msgStore)) *sdkws.MsgData {
+		s := newMsgStore(3)
+		change(s)
+		msgs, err := s.db().FindOneByDocIDs(ctx, []string{"c"}, map[string]int64{"c": 3})
+		require.NoError(t, err)
+		return msgs["c"]
+	}
+	require.Equal(t, "text 3", string(find(func(*msgStore) {}).Content))
+
+	revoked := find(func(s *msgStore) { s.msgs[3].Revoke = &model.RevokeModel{UserID: "bob"} })
+	require.EqualValues(t, constant.MsgRevokeNotification, revoked.ContentType)
+	require.NotContains(t, string(revoked.Content), "text 3")
+
+	require.Nil(t, find(func(s *msgStore) { s.msgs[3].DelList = []string{"alice"} }), "deleted by the user")
+	require.NotNil(t, find(func(s *msgStore) { s.msgs[3].DelList = []string{"bob"} }), "deleted by somebody else")
+	require.Nil(t, find(func(s *msgStore) { s.userMax = 2 }), "sent after the user left")
+	require.Nil(t, find(func(s *msgStore) { s.userMin = 4 }), "cleared by the user")
 }

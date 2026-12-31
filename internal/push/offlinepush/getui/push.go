@@ -215,5 +215,5 @@ func (g *Client) GetTaskIDAndSave2Redis(ctx context.Context, token string, pushR
 	if err != nil {
 		return
 	}
-	return token, nil
+	return taskID, nil
 }

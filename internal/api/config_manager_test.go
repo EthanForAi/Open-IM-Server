@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
@@ -138,16 +139,49 @@ func TestGetConfig_ListAndContent(t *testing.T) {
 	}
 }
 
+// changeOneField gives the first field of a simple type another value.
+func changeOneField(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if changeOneField(v.Field(i)) {
+				return true
+			}
+		}
+		return false
+	case reflect.String:
+		v.SetString(v.String() + "x")
+	case reflect.Int, reflect.Int64:
+		v.SetInt(v.Int() + 1)
+	case reflect.Bool:
+		v.SetBool(!v.Bool())
+	default:
+		return false
+	}
+	return true
+}
+
 func TestSetConfig_EveryFile(t *testing.T) {
 	cm, e, r := newAPIConfigManager(t)
 	for _, name := range cm.config.GetConfigNames() {
-		data, _ := json.Marshal(cm.config.Name2Config(name))
+		conf := reflect.New(reflect.TypeOf(cm.config.Name2Config(name))).Elem()
+		conf.Set(reflect.ValueOf(cm.config.Name2Config(name)))
+		same, _ := json.Marshal(conf.Interface())
+		require.True(t, changeOneField(conf), name)
+		data, _ := json.Marshal(conf.Interface())
 		for _, path := range []string{"/set", "/sets"} {
-			var body any = apiJSON{"configName": name, "data": string(data)}
-			if path == "/sets" {
-				body = apiJSON{"configs": []any{body}}
+			post := func(data string) apiReply {
+				var body any = apiJSON{"configName": name, "data": data}
+				if path == "/sets" {
+					body = apiJSON{"configs": []any{body}}
+				}
+				return postAPI(t, r, "admin", path, body)
 			}
-			got := postAPI(t, r, "admin", path, body)
+			got := post(string(same))
+			require.Zero(t, got.ErrCode, "%s %s", path, got.raw)
+			assert.Empty(t, e.puts, "%s is unchanged: nothing is saved and no service restarts", name)
+
+			got = post(string(data))
 			require.Zero(t, got.ErrCode, "%s %s", path, got.raw)
 			p := nextPut(t, e)
 			assert.Equal(t, "/open-im/config/"+name, p.key)
@@ -160,7 +194,7 @@ func TestSetConfig_Rejections(t *testing.T) {
 	cm, e, r := newAPIConfigManager(t)
 	name := cm.config.Log.GetConfigFileName()
 	for _, body := range []any{"x", apiJSON{"configName": "no-such.yml", "data": "{}"}, apiJSON{"configName": name, "data": "x"},
-		apiJSON{"configName": name, "data": ""}} {
+		apiJSON{"configName": name, "data": ""}, apiJSON{"configName": name, "data": "null"}} {
 		assert.Equal(t, 1001, postAPI(t, r, "admin", "/set", body).ErrCode)
 		if m, ok := body.(apiJSON); ok {
 			valid := apiJSON{"configName": name, "data": "{}"}
@@ -173,18 +207,9 @@ func TestSetConfig_Rejections(t *testing.T) {
 	assert.Empty(t, e.puts, "one bad file means nothing is written")
 
 	e.err = errAPIDownstream
+	cm.config.Log.RemainLogLevel = 6 // so that "{}" is a change
 	assert.NotZero(t, postAPI(t, r, "admin", "/set", apiJSON{"configName": name, "data": "{}"}).ErrCode)
 	assert.NotZero(t, postAPI(t, r, "admin", "/sets", apiJSON{"configs": []any{apiJSON{"configName": name, "data": "{}"}}}).ErrCode)
-}
-
-// KNOWN ISSUE, current behavior. The running configuration is compared as a value with a pointer, which is never
-// equal. Saving a file without any change therefore writes it to etcd, and the services restart for nothing.
-func TestKnownIssue_UnchangedConfigIsSavedAgain(t *testing.T) {
-	cm, e, r := newAPIConfigManager(t)
-	name := cm.config.Log.GetConfigFileName()
-	data, _ := json.Marshal(cm.config.Log)
-	require.Zero(t, postAPI(t, r, "admin", "/set", apiJSON{"configName": name, "data": string(data)}).ErrCode)
-	assert.Len(t, e.puts, 1, "should be 0")
 }
 
 func TestConfigManager_WithoutEtcd(t *testing.T) {

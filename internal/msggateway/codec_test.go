@@ -80,15 +80,27 @@ func TestGzip_BadInputDoesNotPoisonThePool(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. A frame is limited to maxMessageSize bytes on the wire, but the size after
-// decompression is not limited, so one small frame makes the gateway allocate up to a thousand times as much.
-// Oversized content should be rejected while decompressing.
-func TestKnownIssue_DecompressedSizeIsUnlimited(t *testing.T) {
+// One small frame must not make the gateway allocate a thousand times as much.
+func TestGzip_DecompressedSizeIsLimited(t *testing.T) {
 	g := NewGzipCompressor()
-	bomb, err := g.Compress(make([]byte, 2<<20))
-	require.NoError(t, err)
-	require.Less(t, len(bomb), maxMessageSize, "the frame passes the read limit")
-	out, err := g.DecompressWithPool(bomb)
-	require.NoError(t, err)
-	assert.Len(t, out, 2<<20)
+	for _, decompress := range []func([]byte) ([]byte, error){g.DeCompress, g.DecompressWithPool} {
+		allowed, err := g.Compress(make([]byte, maxDecompressedSize))
+		require.NoError(t, err)
+		out, err := decompress(allowed)
+		require.NoError(t, err)
+		assert.Len(t, out, maxDecompressedSize)
+
+		bomb, err := g.Compress(make([]byte, maxDecompressedSize+1))
+		require.NoError(t, err)
+		require.Less(t, len(bomb), maxMessageSize, "the frame passes the read limit")
+		_, err = decompress(bomb)
+		assert.ErrorContains(t, err, "too large")
+
+		_, err = decompress(append(bomb, bomb...)) // several gzip streams in one frame are read as one
+		assert.ErrorContains(t, err, "too large")
+
+		out, err = decompress(allowed)
+		require.NoError(t, err, "a refused message leaves no damage in the pool")
+		assert.Len(t, out, maxDecompressedSize)
+	}
 }

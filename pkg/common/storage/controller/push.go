@@ -51,7 +51,7 @@ func (p *pushDataBase) MsgToOfflinePushMQ(ctx context.Context, key string, userI
 	if err != nil {
 		return err
 	}
-	if err := p.producerToOfflinePush.SendMessage(ctx, key, data); err != nil {
+	if err = p.producerToOfflinePush.SendMessage(ctx, key, data); err != nil {
 		log.ZError(ctx, "message is push to offlinePush topic", err, "key", key, "userIDs", userIDs, "msg", msg2mq.String())
 	}
 	return err

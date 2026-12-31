@@ -173,15 +173,8 @@ func (g *GrpcHandler) SendMessage(ctx context.Context, data *Req) ([]byte, error
 }
 
 func (g *GrpcHandler) SendSignalMessage(ctx context.Context, data *Req) ([]byte, error) {
-	resp, err := g.msgClient.MsgClient.SendMsg(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	c, err := proto.Marshal(resp)
-	if err != nil {
-		return nil, errs.WrapMsg(err, "error marshaling response", "action", "marshal", "dataType", "SendMsgResp")
-	}
-	return c, nil
+	// A signaling message is an ordinary message and must pass the same checks.
+	return g.SendMessage(ctx, data)
 }
 
 func (g *GrpcHandler) PullMessageBySeqList(ctx context.Context, data *Req) ([]byte, error) {

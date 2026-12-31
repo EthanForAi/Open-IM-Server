@@ -198,8 +198,16 @@ func (o *defaultOnlineCache) doSubscribe(ctx context.Context, rdb redis.Universa
 }
 
 func (o *defaultOnlineCache) getUserOnlinePlatform(ctx context.Context, userID string) ([]int32, error) {
+	if o.fullUserCache {
+		platformIDs, _ := o.mapCache.Load(userID)
+		return platformIDs, nil
+	}
 	platformIDs, err := o.lruCache.Get(userID, func() ([]int32, error) {
-		return o.client.GetUserOnlinePlatform(ctx, userID)
+		platformIDs, err := o.client.GetUserOnlinePlatform(ctx, userID)
+		if err != nil && ctx.Err() != nil {
+			err = lru.NotCached(err)
+		}
+		return platformIDs, err
 	})
 	if err != nil {
 		log.ZError(ctx, "OnlineCache GetUserOnlinePlatform", err, "userID", userID)

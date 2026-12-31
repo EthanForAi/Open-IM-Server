@@ -59,7 +59,7 @@ func (e *EtcdLocker) ExecuteWithLock(ctx context.Context, taskName string, task 
 	}
 
 	defer func() {
-		if err := mutex.Unlock(ctx); err != nil {
+		if err := mutex.Unlock(context.WithoutCancel(ctx)); err != nil {
 			log.ZWarn(ctx, "Failed to release task lock", err,
 				"taskName", taskName,
 				"instanceID", e.instanceID)

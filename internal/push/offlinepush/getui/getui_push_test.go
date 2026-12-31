@@ -283,11 +283,11 @@ func TestKnownIssue_ExpiredTokenIsNotRenewedForSeveralUsers(t *testing.T) {
 	require.Equal(t, "stale", cached.token)
 }
 
-// KNOWN ISSUE, current behavior.
-// The function should return the new task ID. It returns the token. Nothing calls it today.
-func TestKnownIssue_GetTaskIDAndSave2RedisReturnsTheToken(t *testing.T) {
-	c, _, _ := newGetuiFixture(t)
+func TestGetTaskIDAndSave2Redis_ReturnsTheTaskID(t *testing.T) {
+	c, _, cached := newGetuiFixture(t)
 	got, err := c.GetTaskIDAndSave2Redis(getuiCtx(), "valid", PushReq{})
 	require.NoError(t, err)
-	require.Equal(t, "valid", got)
+	require.NotEmpty(t, got)
+	require.NotEqual(t, "valid", got)
+	require.Equal(t, cached.taskID, got)
 }
