@@ -635,7 +635,9 @@ func TestDeleteOutdatedData_Failure(t *testing.T) {
 		h.fail[method] = errThirdStub
 		_, err := h.DeleteOutdatedData(thirdAs("imAdmin"), &pbthird.DeleteOutdatedDataReq{Limit: 1})
 		require.ErrorIs(t, err, errThirdStub, method)
-		require.NotContains(t, strings.Join(h.steps, ","), "file", "%s: content is not deleted", method)
+		if method != "DelS3Key" { // the cache is cleared after the content is deleted
+			require.NotContains(t, strings.Join(h.steps, ","), "file", "%s: content is not deleted", method)
+		}
 	}
 }
 
@@ -656,16 +658,14 @@ func TestDeleteOutdatedData_KeepsTheRecordWhenTheStoreFails(t *testing.T) {
 	require.Equal(t, []string{"record alice/a", "record bob/b", "record alice/a", "file k1", "record bob/b", "file k2"}, h.steps)
 }
 
-// KNOWN ISSUE, current behavior. DelS3Key expects the key in the store, but gets the name of the record. If the file was
-// looked up in the 12 hours before, a new upload of the same content is still answered with "already exists" although the
-// content is gone. The cache must be cleared for "hash/h".
-func TestKnownIssue_DeleteOutdatedDataClearsWrongCacheKey(t *testing.T) {
+// Otherwise a new upload of the same content is answered with "already exists" although the content is gone.
+func TestDeleteOutdatedData_ClearsTheCacheOfTheContent(t *testing.T) {
 	h := newThirdHarness()
 	h.s3db.objects = []*model.Object{{Name: "alice/a", Key: "hash/h"}}
 	_, err := h.DeleteOutdatedData(thirdAs("imAdmin"), &pbthird.DeleteOutdatedDataReq{Limit: 1})
 	require.NoError(t, err)
 	require.Contains(t, h.steps, "file hash/h")
-	require.Equal(t, []string{"alice/a"}, h.s3db.cacheClear)
+	require.Equal(t, []string{"hash/h"}, h.s3db.cacheClear)
 }
 
 // ---- logs ----

@@ -345,9 +345,6 @@ func (t *thirdServer) DeleteOutdatedData(ctx context.Context, req *third.DeleteO
 		if err := t.s3dataBase.DeleteSpecifiedData(ctx, engine, []string{obj.Name}); err != nil {
 			return nil, errs.Wrap(err)
 		}
-		if err := t.s3dataBase.DelS3Key(ctx, engine, obj.Name); err != nil {
-			return nil, err
-		}
 		count, err := t.s3dataBase.GetKeyCount(ctx, engine, obj.Key)
 		if err != nil {
 			return nil, err
@@ -361,6 +358,9 @@ func (t *thirdServer) DeleteOutdatedData(ctx context.Context, req *third.DeleteO
 					log.ZError(ctx, "restore s3 object record failed", err, "s3", obj)
 				}
 				continue
+			}
+			if err := t.s3dataBase.DelS3Key(ctx, engine, obj.Key); err != nil {
+				return nil, err
 			}
 		}
 	}

@@ -369,10 +369,8 @@ func TestKickUserConn_RemovesNotifiesAndCloses(t *testing.T) {
 	assert.EqualValues(t, 1, ws.onlineUserNum.Load())
 }
 
-// KNOWN ISSUE, current behavior. Kicking the last connection of a user removes the user before unregisterClient
-// runs, which then finds nothing to delete and does not decrease the counter. onlineUserNum and the Prometheus
-// gauge of online users grow with every forced logout and never come back.
-func TestKnownIssue_ForcedLogoutLeavesTheUserCounted(t *testing.T) {
+// The number of online users goes down when the last connection of a user is kicked.
+func TestKickUserConn_LastConnectionLowersTheUserCount(t *testing.T) {
 	ws, _ := newGwWsServer(constant.DefalutNotKick)
 	a, _ := loginGw(ws, "alice", constant.IOSPlatformID, "1")
 	require.NoError(t, ws.KickUserConn(a))
@@ -380,7 +378,7 @@ func TestKnownIssue_ForcedLogoutLeavesTheUserCounted(t *testing.T) {
 	_, online := ws.GetUserAllCons("alice")
 	assert.False(t, online)
 	assert.EqualValues(t, 0, ws.onlineUserConnNum.Load())
-	assert.EqualValues(t, 1, ws.onlineUserNum.Load(), "should be 0")
+	assert.EqualValues(t, 0, ws.onlineUserNum.Load())
 }
 
 func TestRegisterClient_TellsTheOtherNodes(t *testing.T) {

@@ -221,18 +221,14 @@ func TestConfigManager_WithoutEtcd(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. Without etcd the client is nil. restart and reset_config do not check this as
-// set_config does: they answer success and then panic in a goroutine of their own, which nothing recovers, so the
-// whole API process exits. get_enable_config_manager panics too, but inside the request. All of them should answer
-// "only etcd support ...". The functions are called directly here, because the goroutine would end the test run.
-func TestKnownIssue_RestartAndResetPanicWithoutEtcd(t *testing.T) {
-	cfg := apiTestConfig()
-	cm := NewConfigManager(nil, &cfg.AllConfig, nil, t.TempDir())
-	assert.Panics(t, func() { cm.restart(&gin.Context{}) })
-	assert.Panics(t, func() { _ = cm.resetConfig(&gin.Context{}, true) })
-
-	r, _ := newAPIRouter(t, cfg)
-	assert.Equal(t, http.StatusInternalServerError, postAPI(t, r, "admin", "/config/get_enable_config_manager", "{}").status)
+// Without etcd the client is nil. The requests must not reach it: a panic in the goroutine of restart ends the process.
+func TestConfigEndpoints_WithoutEtcdAnswerAnError(t *testing.T) {
+	r, _ := newAPIRouter(t, apiTestConfig())
+	for _, path := range []string{"/restart", "/config/reset_config", "/config/get_enable_config_manager"} {
+		got := postAPI(t, r, "admin", path, "{}")
+		assert.Equal(t, http.StatusOK, got.status, path)
+		assert.NotZero(t, got.ErrCode, path)
+	}
 }
 
 func TestResetConfig_WritesOnlyChangedFiles(t *testing.T) {

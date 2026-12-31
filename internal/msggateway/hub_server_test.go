@@ -85,17 +85,15 @@ func TestPushToUser_ResultPerDevice(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. writeBinaryMsg returns nil for a connection that is already closed. Between the
-// close and the unregistration the message counts as delivered to the phone, so no offline push follows. It should
-// return ErrConnClosed. The message itself is not lost, the client pulls it when it connects again.
-func TestKnownIssue_PushToClosedConnectionCountsAsDelivered(t *testing.T) {
+// Between the close and the unregistration a message must not count as delivered, otherwise no offline push follows.
+func TestPushToUser_ClosedConnectionIsNotDelivered(t *testing.T) {
 	ws, _ := newGwWsServer(constant.DefalutNotKick)
 	c, conn := loginGw(ws, "alice", constant.IOSPlatformID, "t")
 	c.close() // the unregistration is still queued
 	res := newGwHub(ws).pushToUser(context.Background(), "alice", gwMsg)
 	assert.Empty(t, conn.written)
-	assert.True(t, res.OnlinePush, "should be false")
-	assert.Zero(t, res.Resp[0].ResultCode)
+	assert.False(t, res.OnlinePush)
+	assert.NotZero(t, res.Resp[0].ResultCode)
 }
 
 func TestBatchPush_OneResultPerUser(t *testing.T) {

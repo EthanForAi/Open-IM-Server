@@ -119,8 +119,28 @@ func (ws *WsServer) SetDiscoveryRegistry(ctx context.Context, disCov discovery.C
 //	}
 //}
 
+// UnRegister never blocks. It is also called on the event loop, when a client is kicked, and the event loop is the only
+// reader of unregisterChan: waiting there for free space would stop the event loop forever.
 func (ws *WsServer) UnRegister(c *Client) {
-	ws.unregisterChan <- c
+	select {
+	case ws.unregisterChan <- c:
+	default:
+		go func() { ws.unregisterChan <- c }()
+	}
+}
+
+func (ws *WsServer) addClient(client *Client) {
+	if ws.clients.Set(client.UserID, client) {
+		ws.onlineUserNum.Add(1)
+		prommetrics.OnlineUserGauge.Inc()
+	}
+}
+
+func (ws *WsServer) deleteClients(userID string, clients []*Client) {
+	if ws.clients.DeleteClients(userID, clients) {
+		ws.onlineUserNum.Add(-1)
+		prommetrics.OnlineUserGauge.Dec()
+	}
 }
 
 func (ws *WsServer) Validate(_ any) error {
@@ -266,35 +286,31 @@ func (ws *WsServer) SetKickHandlerInfo(i *kickHandler) {
 }
 
 func (ws *WsServer) registerClient(client *Client) {
-	var (
-		userOK     bool
-		clientOK   bool
-		oldClients []*Client
-	)
-	oldClients, userOK, clientOK = ws.clients.Get(client.UserID, client.PlatformID)
+	// The connection may already be gone, and its unregister event may already have been handled. Registering it now
+	// would keep the user online forever.
+	if client.closed.Load() {
+		log.ZDebug(client.ctx, "client closed before it was registered", "userID", client.UserID, "platformID", client.PlatformID)
+		return
+	}
+	client.registered = true
+
+	oldClients, userOK, clientOK := ws.clients.Get(client.UserID, client.PlatformID)
 
 	log.ZInfo(client.ctx, "registerClient", "userID", client.UserID, "platformID", client.PlatformID)
 
-	if !userOK {
-		ws.clients.Set(client.UserID, client)
-		log.ZDebug(client.ctx, "user not exist", "userID", client.UserID, "platformID", client.PlatformID)
-		prommetrics.OnlineUserGauge.Add(1)
-		ws.onlineUserNum.Add(1)
-		ws.onlineUserConnNum.Add(1)
-	} else {
+	if userOK {
 		ws.multiTerminalLoginChecker(clientOK, oldClients, client)
 		log.ZDebug(client.ctx, "user exist", "userID", client.UserID, "platformID", client.PlatformID)
 		if clientOK {
-			ws.clients.Set(client.UserID, client)
 			// There is already a connection to the platform
 			log.ZDebug(client.ctx, "repeat login", "userID", client.UserID, "platformID",
 				client.PlatformID, "old remote addr", getRemoteAdders(oldClients))
-			ws.onlineUserConnNum.Add(1)
-		} else {
-			ws.clients.Set(client.UserID, client)
-			ws.onlineUserConnNum.Add(1)
 		}
+	} else {
+		log.ZDebug(client.ctx, "user not exist", "userID", client.UserID, "platformID", client.PlatformID)
 	}
+	ws.addClient(client)
+	ws.onlineUserConnNum.Add(1)
 
 	log.ZDebug(client.ctx, "ws.msgGatewayConfig.Discovery.Enable", "discoveryEnable", ws.msgGatewayConfig.Discovery.Enable)
 
@@ -331,14 +347,14 @@ func getRemoteAdders(client []*Client) string {
 }
 
 func (ws *WsServer) KickUserConn(client *Client) error {
-	ws.clients.DeleteClients(client.UserID, []*Client{client})
+	ws.deleteClients(client.UserID, []*Client{client})
 	return client.KickOnlineMessage()
 }
 
 func (ws *WsServer) multiTerminalLoginChecker(clientOK bool, oldClients []*Client, newClient *Client) {
 	kickTokenFunc := func(kickClients []*Client) {
 		var kickTokens []string
-		ws.clients.DeleteClients(newClient.UserID, kickClients)
+		ws.deleteClients(newClient.UserID, kickClients)
 		for _, c := range kickClients {
 			kickTokens = append(kickTokens, c.token)
 			err := c.KickOnlineMessage()
@@ -400,7 +416,7 @@ func (ws *WsServer) multiTerminalLoginChecker(clientOK bool, oldClients []*Clien
 
 		oldClients = checkSameTokenFunc(oldClients)
 
-		ws.clients.DeleteClients(newClient.UserID, oldClients)
+		ws.deleteClients(newClient.UserID, oldClients)
 		for _, c := range oldClients {
 			err := c.KickOnlineMessage()
 			if err != nil {
@@ -443,13 +459,13 @@ func (ws *WsServer) multiTerminalLoginChecker(clientOK bool, oldClients []*Clien
 
 func (ws *WsServer) unregisterClient(client *Client) {
 	defer ws.clientPool.Put(client)
-	isDeleteUser := ws.clients.DeleteClients(client.UserID, []*Client{client})
-	if isDeleteUser {
-		ws.onlineUserNum.Add(-1)
-		prommetrics.OnlineUserGauge.Dec()
-	}
-	ws.onlineUserConnNum.Add(-1)
 	ws.subscription.DelClient(client)
+	if !client.registered {
+		// Closed before it was registered; registerClient ignores it.
+		return
+	}
+	ws.deleteClients(client.UserID, []*Client{client})
+	ws.onlineUserConnNum.Add(-1)
 	//ws.SetUserOnlineStatus(client.ctx, client, constant.Offline)
 	log.ZDebug(client.ctx, "user offline", "close reason", client.closedErr, "online user Num",
 		ws.onlineUserNum.Load(), "online user conn Num",
@@ -536,6 +552,7 @@ func (ws *WsServer) wsHandler(w http.ResponseWriter, r *http.Request) {
 	if connContext.ShouldSendResp() {
 		if err := conn.WriteMessage(websocket.TextMessage, wsSuccessResponse); err != nil {
 			log.ZWarn(connContext, "WriteMessage first response", err)
+			_ = conn.Close()
 			return
 		}
 	}

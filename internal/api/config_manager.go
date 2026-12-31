@@ -276,7 +276,19 @@ func compareAndSave[T any](c *gin.Context, old any, req *apistruct.SetConfigReq,
 	return nil
 }
 
+// checkEtcd answers the request with an error when the configuration is not managed by etcd. There is no etcd client then.
+func (cm *ConfigManager) checkEtcd(c *gin.Context) bool {
+	if cm.config.Discovery.Enable != config.ETCD {
+		apiresp.GinError(c, errs.New("only etcd support config manager").Wrap())
+		return false
+	}
+	return true
+}
+
 func (cm *ConfigManager) ResetConfig(c *gin.Context) {
+	if !cm.checkEtcd(c) {
+		return
+	}
 	go func() {
 		if err := cm.resetConfig(c, true); err != nil {
 			log.ZError(c, "reset config err", err)
@@ -348,6 +360,9 @@ func (cm *ConfigManager) resetConfig(c *gin.Context, checkChange bool, ops ...cl
 }
 
 func (cm *ConfigManager) Restart(c *gin.Context) {
+	if !cm.checkEtcd(c) {
+		return
+	}
 	go cm.restart(c)
 	apiresp.GinSuccess(c, nil)
 }
@@ -362,8 +377,7 @@ func (cm *ConfigManager) restart(c *gin.Context) {
 }
 
 func (cm *ConfigManager) SetEnableConfigManager(c *gin.Context) {
-	if cm.config.Discovery.Enable != config.ETCD {
-		apiresp.GinError(c, errs.New("only etcd support config manager").Wrap())
+	if !cm.checkEtcd(c) {
 		return
 	}
 	var req apistruct.SetEnableConfigManagerReq
@@ -402,6 +416,9 @@ func (cm *ConfigManager) SetEnableConfigManager(c *gin.Context) {
 }
 
 func (cm *ConfigManager) GetEnableConfigManager(c *gin.Context) {
+	if !cm.checkEtcd(c) {
+		return
+	}
 	resp, err := cm.client.Get(c, etcd.BuildKey(etcd.EnableConfigCenterKey))
 	if err != nil {
 		apiresp.GinError(c, errs.WrapMsg(err, "getEnableConfigManager failed"))

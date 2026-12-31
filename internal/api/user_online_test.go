@@ -62,16 +62,15 @@ func TestOnlineStatus_CollectsAllGateways(t *testing.T) {
 	assert.Empty(t, data[2].DetailPlatformStatus)
 }
 
-// KNOWN ISSUE, current behavior. The search for a user stops at the first gateway that knows it, so the devices
-// connected to other gateways are missing from the answer. All of them should be listed, as the token detail does.
-func TestKnownIssue_OnlineStatusShowsOneGatewayPerUser(t *testing.T) {
+// The devices of a user can be connected to different gateways.
+func TestOnlineStatus_ListsDevicesOfAllGateways(t *testing.T) {
 	r, reg := newAPIRouter(t, apiTestConfig())
 	reg.gateways = []grpc.ClientConnInterface{
 		&apiGateway{users: gwUsers{"alice": {onlineOn(1, "t1")}}}, &apiGateway{users: gwUsers{"alice": {onlineOn(5, "t2")}}},
 	}
 	var data []*msggateway.GetUsersOnlineStatusResp_SuccessResult
 	require.NoError(t, json.Unmarshal(postAPI(t, r, "admin", onlinePath, onlineReq).Data, &data))
-	assert.Len(t, data[0].DetailPlatformStatus, 1, "should be 2")
+	assert.Len(t, data[0].DetailPlatformStatus, 2)
 }
 
 func TestOnlineStatus_Errors(t *testing.T) {
