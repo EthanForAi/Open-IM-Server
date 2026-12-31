@@ -144,16 +144,15 @@ func TestAppendStreamMsg_FinalContentIsRetried(t *testing.T) {
 	require.Equal(t, []string{"a"}, h.storedStream(mtSingle).Packets)
 }
 
-// KNOWN ISSUE, current behavior. The caller is not compared with the sender of the stream. Any user who knows the two
-// IDs can write into it, and readers see the text as written by the sender. Only the sender should be able to append.
-func TestKnownIssue_AnybodyCanAppendToAStream(t *testing.T) {
+// Readers see the text as written by the sender, so nobody else can append.
+func TestAppendStreamMsg_OnlyTheSender(t *testing.T) {
 	h := newStreamMT(t, mtSingle)
 	_, err := h.s.AppendStreamMsg(h.ctx("carol"), appendReq(mtSingle, 0, false, "forged"))
-	require.NoError(t, err)
+	require.True(t, errs.ErrNoPermission.Is(err), err)
 	resp, err := h.s.GetStreamMsg(h.ctx("bob"), &pbmsg.GetStreamMsgReq{ConversationID: mtSingle, ClientMsgID: "client-1"})
 	require.NoError(t, err)
 	require.Equal(t, "alice", resp.UserID)
-	require.Equal(t, []string{"forged"}, resp.Packets)
+	require.Empty(t, resp.Packets)
 }
 
 // The peer must not become the owner of a stream by sending one with the same client ID.

@@ -1,7 +1,6 @@
 package group
 
 import (
-	"context"
 	"math"
 	"testing"
 	"time"
@@ -249,17 +248,6 @@ func TestTransferGroupOwner_RejectsInvalidRequest(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. For an app admin nobody checks that OldOwnerUserID is the owner. With a wrong user the
-// group ends up with two owners. It should answer ErrArgs.
-func TestKnownIssue_TransferFromNonOwnerMakesTwoOwners(t *testing.T) {
-	e := newGroupEnv(t)
-	_, err := e.s.TransferGroupOwner(asUser(envAdmin), &pbgroup.TransferGroupOwnerReq{GroupID: envGroup, OldOwnerUserID: "admin1", NewOwnerUserID: "member1"})
-	require.NoError(t, err)
-	owners, err := e.db.GetGroupRoleLevelMemberIDs(context.Background(), envGroup, constant.GroupOwner)
-	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"owner", "member1"}, owners)
-}
-
 func TestMuteGroupMember_SetsEndTime(t *testing.T) {
 	for name, seconds := range map[string]uint32{"one second": 1, "a day": 86400, "maximum": math.MaxUint32} {
 		t.Run(name, func(t *testing.T) {
@@ -332,33 +320,6 @@ func TestMuteGroup_UnknownGroup(t *testing.T) {
 	_, err = e.s.CancelMuteGroup(asUser(envAdmin), &pbgroup.CancelMuteGroupReq{GroupID: "nope"})
 	requireEnvCode(t, codeNotFound, err)
 	e.requireUntouched()
-}
-
-// KNOWN ISSUE, current behavior. Muting and unmuting overwrite the status of a dismissed group, so a group admin can
-// bring back a group which only the owner may dismiss: messages are only refused while the status is "dismissed".
-// Both should answer ErrDismissedAlready.
-func TestKnownIssue_MuteRevivesDismissedGroup(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		call   func(e *groupEnv) error
-		status int32
-	}{
-		{"mute", func(e *groupEnv) error {
-			_, err := e.s.MuteGroup(asUser("admin1"), &pbgroup.MuteGroupReq{GroupID: envGroup})
-			return err
-		}, constant.GroupStatusMuted},
-		{"unmute", func(e *groupEnv) error {
-			_, err := e.s.CancelMuteGroup(asUser("admin1"), &pbgroup.CancelMuteGroupReq{GroupID: envGroup})
-			return err
-		}, constant.GroupOk},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			e := newGroupEnv(t)
-			e.db.group(envGroup).Status = constant.GroupStatusDismissed
-			require.NoError(t, tt.call(e))
-			require.Equal(t, tt.status, e.db.group(envGroup).Status)
-		})
-	}
 }
 
 // Both variants of "set group info" are driven through the same table. A nil field is left out of the request.

@@ -389,33 +389,28 @@ func TestStart_EndsWhenAConsumerFailsOrTheServiceStops(t *testing.T) {
 	require.ErrorIs(t, start(ctx, gapConsumer{}, gapConsumer{}), stop)
 }
 
-// KNOWN ISSUE, current behavior.
-// attentionIds limits the webhook to some users and groups. The code compares the content type with
-// the session types, so the limit never applies and messages of everybody are sent out.
-func TestKnownIssue_AttentionIdsAreIgnored(t *testing.T) {
+// attentionIds limits the webhook to some users and groups.
+func TestSavedWebhook_AttentionIdsLimitUsersAndGroups(t *testing.T) {
 	after := config.AfterConfig{Enable: true, AttentionIds: []string{"someone-else"}}
 	h, flush := newGapMongoHandler(t, newFakeTransferDB(), after)
 	h.webhookAfterMsgSaveDB(context.Background(), &after, singleMsg("a", nil))
 	h.webhookAfterMsgSaveDB(context.Background(), &after, gapGroupMsg("b"))
-	require.Len(t, flush(), 2)
+	require.Empty(t, flush())
 }
 
-// KNOWN ISSUE, current behavior.
-// callbackAfterMsgSaveDBCommand says that the message was saved. It is also sent when saving failed.
-func TestKnownIssue_SavedWebhookIsSentWhenSavingFailed(t *testing.T) {
+// callbackAfterMsgSaveDBCommand says that the message was saved.
+func TestSavedWebhook_NotSentWhenSavingFailed(t *testing.T) {
 	db := newFakeTransferDB()
 	db.insertErr = errors.New("mongo down")
 	h, flush := newGapMongoHandler(t, db, config.AfterConfig{Enable: true, Timeout: 3})
 	h.HandleChatWs2Mongo(newMQMessage(t, "k", &pbmsg.MsgDataToMongoByMQ{ConversationID: "c", MsgData: []*sdkws.MsgData{singleMsg("a", nil)}}))
 	require.Empty(t, db.inserted)
-	require.Len(t, flush(), 1)
+	require.Empty(t, flush())
 }
 
-// KNOWN ISSUE, current behavior.
 // A single chat and a notification chat between the same two users share the queue key, so they can
-// be in one batch. Each message must go to its own conversation (si_ and sn_). The first message
-// decides for the whole batch, and the others are stored in the wrong conversation.
-func TestKnownIssue_SessionTypesOfTheSamePairAreMixedUp(t *testing.T) {
+// be in one batch. Each message must go to its own conversation (si_ and sn_).
+func TestBatch_ChatAndNotificationsOfTheSamePairAreSeparated(t *testing.T) {
 	db := newFakeTransferDB()
 	h, _ := newTestHandler(t, db)
 	notice := singleMsg("notice", nil)
@@ -425,6 +420,6 @@ func TestKnownIssue_SessionTypesOfTheSamePairAreMixedUp(t *testing.T) {
 		newMQMessage(t, "alice_bob", singleMsg("chat", nil)),
 		newMQMessage(t, "alice_bob", notice),
 	})
-	require.Equal(t, []string{"chat", "notice"}, clientIDs(db.toMongo["si_alice_bob"]))
-	require.Empty(t, db.toMongo["sn_alice_bob"])
+	require.Equal(t, []string{"chat"}, clientIDs(db.toMongo["si_alice_bob"]))
+	require.Equal(t, []string{"notice"}, clientIDs(db.toMongo["sn_alice_bob"]))
 }

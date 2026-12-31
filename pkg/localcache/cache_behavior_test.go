@@ -128,9 +128,7 @@ func TestCache_PublishedKeysAreSortedByTopic(t *testing.T) {
 	assert.Empty(t, GetPublishKeysByTopic(nil, []string{"USER_INFO:a"}))
 }
 
-// KNOWN ISSUE, current behavior. The message service caches the pinned conversations of a user, but this key is
-// not in the list of keys whose deletion is published. After pinning or unpinning, the service works with the old
-// list until it expires (5 minutes by default). PinnedConversationIDsKey belongs to the conversation topic.
-func TestKnownIssue_PinnedConversationChangeIsNotPublished(t *testing.T) {
-	assert.Empty(t, GetPublishKeysByTopic([]string{cacheTopics.Conversation.Topic}, []string{"PINNED_CONVERSATION_IDS:alice"})["C"])
+// Without it, the message service would work with the old list until it expires.
+func TestCache_PinnedConversationChangeIsPublished(t *testing.T) {
+	assert.Equal(t, []string{"PINNED_CONVERSATION_IDS:alice"}, GetPublishKeysByTopic([]string{cacheTopics.Conversation.Topic}, []string{"PINNED_CONVERSATION_IDS:alice"})["C"])
 }

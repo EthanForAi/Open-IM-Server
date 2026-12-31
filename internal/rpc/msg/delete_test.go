@@ -289,17 +289,16 @@ func TestDestructMsgs_Failures(t *testing.T) {
 	require.Error(t, err)
 }
 
-// KNOWN ISSUE, current behavior. The request means "older than this many seconds". The time is passed on in seconds,
-// but messages are stored in milliseconds, so nothing is ever old enough and the request succeeds without deleting.
-// conversationIDs is a required field and is not used at all: with the right unit all conversations would be cleaned.
-func TestKnownIssue_DeleteMsgPhysicalDeletesNothing(t *testing.T) {
+// The request means "older than this many seconds". conversationIDs is a required field but is not used: old messages of
+// all conversations are deleted.
+func TestDeleteMsgPhysical_DeletesOldMessages(t *testing.T) {
 	h := newMT(t)
 	const week = 7 * 24 * 3600
 	h.store.expired = []*model.MsgDocModel{mtDoc("si_alice_bob:0", time.Now().Add(-30*24*time.Hour).UnixMilli(), 1)}
 	_, err := h.s.DeleteMsgPhysical(h.ctx("imAdmin"), &pbmsg.DeleteMsgPhysicalReq{ConversationIDs: []string{mtSingle}, Timestamp: week})
 	require.NoError(t, err)
-	require.Empty(t, h.store.written())
-	require.InDelta(t, time.Now().Unix()-week, h.store.expireBefore, 5, "seconds, but the database compares milliseconds")
+	require.NotEmpty(t, h.store.written())
+	require.InDelta(t, time.Now().Add(-week*time.Second).UnixMilli(), h.store.expireBefore, 5000, "messages are stored in milliseconds")
 }
 
 func TestDeleteMsgPhysical_Refused(t *testing.T) {

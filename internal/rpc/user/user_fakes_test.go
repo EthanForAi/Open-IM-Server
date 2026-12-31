@@ -338,6 +338,9 @@ func (c usrCache) DelUsersInfo(ids ...string) cache.UserCache {
 	return c
 }
 
+// The option is not cached here.
+func (c usrCache) DelUsersGlobalRecvMsgOpt(...string) cache.UserCache { return c }
+
 func (c usrCache) ChainExecDel(context.Context) error {
 	if err := c.err("cache.Del"); err != nil {
 		return err

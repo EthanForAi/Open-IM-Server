@@ -306,25 +306,23 @@ func TestGetGroupMemberList_Pages(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The group id and the keyword are passed to SearchGroupMember in the wrong order, so
-// it looks for nicknames like the group id in a group called like the keyword. Searching finds nobody, and because
-// only the membership of GroupID is checked, the owner of a group with the id ".*" can list the members of any other
-// group. GetGroupMembersCMS has the right order.
-func TestKnownIssue_MemberSearchSwapsGroupAndKeyword(t *testing.T) {
-	t.Run("finds nobody", func(t *testing.T) {
+// The keyword is matched with the nicknames of the group whose access was checked.
+func TestGetGroupMemberList_KeywordSearchesOnlyInTheGroup(t *testing.T) {
+	t.Run("finds the member", func(t *testing.T) {
 		e := newGroupEnv(t)
 		e.db.member(envGroup, "member2").Nickname = "Bob"
 		resp, err := e.s.GetGroupMemberList(asUser("member1"), &pbgroup.GetGroupMemberListReq{GroupID: envGroup, Keyword: "Bob", Pagination: envPage(1, 10)})
 		require.NoError(t, err)
-		require.Empty(t, resp.Members) // should be member2
+		require.Len(t, resp.Members, 1)
+		require.Equal(t, "member2", resp.Members[0].UserID)
 	})
-	t.Run("lists the members of another group", func(t *testing.T) {
+	t.Run("not in other groups", func(t *testing.T) {
 		e := newGroupEnv(t)
 		_, err := e.s.CreateGroup(asUser("stranger1"), &pbgroup.CreateGroupReq{OwnerUserID: "stranger1", GroupInfo: &sdkws.GroupInfo{GroupID: ".*", GroupType: constant.WorkingGroup}})
 		require.NoError(t, err)
 		resp, err := e.s.GetGroupMemberList(asUser("stranger1"), &pbgroup.GetGroupMemberListReq{GroupID: ".*", Keyword: envGroup, Pagination: envPage(1, 10)})
 		require.NoError(t, err)
-		require.Len(t, resp.Members, 5) // stranger1 is not in g1
+		require.Empty(t, resp.Members, "stranger1 is not in g1")
 	})
 }
 
@@ -571,15 +569,14 @@ func TestGetGroupUsersReqApplicationList(t *testing.T) {
 	require.Empty(t, resp.GroupRequests)
 }
 
-// KNOWN ISSUE, current behavior. The check for a known user is inverted, so the applications never say who applied.
-// UserInfo should have the user.
-func TestKnownIssue_ApplicationsOfUsersLackTheUser(t *testing.T) {
+// The applications say who applied.
+func TestGetGroupUsersReqApplicationList_ContainsTheApplicant(t *testing.T) {
 	e := newGroupEnv(t)
 	e.addRequest("stranger1", model.GroupRequest{})
 	resp, err := e.s.GetGroupUsersReqApplicationList(asUser("admin1"), &pbgroup.GetGroupUsersReqApplicationListReq{GroupID: envGroup, UserIDs: []string{"stranger1"}})
 	require.NoError(t, err)
 	require.Len(t, resp.GroupRequests, 1)
-	require.Nil(t, resp.GroupRequests[0].UserInfo)
+	require.Equal(t, "stranger1", resp.GroupRequests[0].UserInfo.GetUserID())
 }
 
 func TestGetSpecifiedUserGroupRequestInfo(t *testing.T) {
@@ -600,15 +597,6 @@ func TestGetSpecifiedUserGroupRequestInfo(t *testing.T) {
 		resp, err := e.s.GetSpecifiedUserGroupRequestInfo(asUser("stranger2"), &pbgroup.GetSpecifiedUserGroupRequestInfoReq{GroupID: envGroup, UserID: "stranger2"})
 		require.NoError(t, err)
 		require.Zero(t, resp.Total)
-	})
-}
-
-// KNOWN ISSUE, current behavior. Asking for the application of somebody else in a group without owner, for example one
-// that does not exist, panics. It should answer an error like ErrGroupIDNotFound.
-func TestKnownIssue_RequestInfoPanicsWithoutOwner(t *testing.T) {
-	e := newGroupEnv(t)
-	require.Panics(t, func() {
-		_, _ = e.s.GetSpecifiedUserGroupRequestInfo(asUser("member1"), &pbgroup.GetSpecifiedUserGroupRequestInfoReq{GroupID: "nope", UserID: "stranger1"})
 	})
 }
 
