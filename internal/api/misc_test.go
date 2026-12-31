@@ -141,7 +141,8 @@ func TestRateLimit(t *testing.T) {
 			assert.Equal(t, tc.status, got.status)
 			if tc.status == http.StatusTooManyRequests {
 				assert.Equal(t, http.StatusTooManyRequests, got.ErrCode)
-				assert.Equal(t, "1", got.header.Get("Retry-After"))
+				// The value follows the real CPU usage of the machine.
+				assert.Contains(t, []string{"1", "2", "3", "4", "5"}, got.header.Get("Retry-After"))
 				assert.Equal(t, "0", got.header.Get("X-RateLimit-Remaining"))
 				assert.NotContains(t, got.raw, "done")
 			}
@@ -152,11 +153,12 @@ func TestRateLimit(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. Retry-After should grow with the load, but the CPU usage is divided by itself
-// instead of by the threshold, so clients are always told to come back after one second.
-func TestKnownIssue_RetryAfterDoesNotDependOnTheLoad(t *testing.T) {
-	for _, cpu := range []int64{100, 850, 1000} {
-		assert.Equal(t, "1", calculateBBRRetryAfter(bbr.Stat{CPU: cpu}))
+func TestRetryAfter_GrowsWithTheLoad(t *testing.T) {
+	for _, tc := range []struct {
+		cpu, threshold int64
+		want           string
+	}{{0, 800, "1"}, {639, 800, "1"}, {640, 800, "2"}, {800, 800, "2"}, {960, 800, "5"}, {1000, 850, "4"}, {1000, 1, "5"}, {1000, 0, "5"}} {
+		assert.Equal(t, tc.want, calculateBBRRetryAfter(bbr.Stat{CPU: tc.cpu}, tc.threshold), "%d of %d", tc.cpu, tc.threshold)
 	}
 }
 

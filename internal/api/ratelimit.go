@@ -49,7 +49,7 @@ func RateLimitMiddleware(config *RateLimiter) gin.HandlerFunc {
 		if err != nil {
 
 			c.Header("X-RateLimit-Policy", "BBR")
-			c.Header("Retry-After", calculateBBRRetryAfter(status))
+			c.Header("Retry-After", calculateBBRRetryAfter(status, config.CPUThreshold))
 			c.Header("X-RateLimit-Limit", strconv.FormatInt(status.MaxInFlight, 10))
 			c.Header("X-RateLimit-Remaining", "0") // There is no concept of remaining quota in BBR.
 
@@ -65,8 +65,8 @@ func RateLimitMiddleware(config *RateLimiter) gin.HandlerFunc {
 	}
 }
 
-func calculateBBRRetryAfter(status bbr.Stat) string {
-	loadRatio := float64(status.CPU) / float64(status.CPU)
+func calculateBBRRetryAfter(status bbr.Stat, cpuThreshold int64) string {
+	loadRatio := float64(status.CPU) / float64(max(cpuThreshold, 1))
 
 	if loadRatio < 0.8 {
 		return "1"
@@ -75,9 +75,6 @@ func calculateBBRRetryAfter(status bbr.Stat) string {
 		return "2"
 	}
 
-	backoff := 1 + int64(math.Pow(loadRatio-0.95, 2)*50)
-	if backoff > 5 {
-		backoff = 5
-	}
+	backoff := 2 + int64(math.Min(math.Pow(loadRatio-0.95, 2)*50, 3))
 	return strconv.FormatInt(backoff, 10)
 }
