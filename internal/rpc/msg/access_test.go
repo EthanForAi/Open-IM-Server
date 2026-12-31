@@ -236,7 +236,7 @@ func TestReadMessages_OthersConversationsAreHidden(t *testing.T) {
 	for name, read := range readers {
 		for _, tt := range []struct{ userID, conversationID string }{
 			{"mallory", "si_alice_bob"},
-			{"alice_bo", "si_alice_bob"}, // a prefix of the conversation ID is not a participant
+			{"alice_bo", "si_alice_bob"},    // a prefix of the conversation ID is not a participant
 			{"mallory", "si_mallory_a_zoe"}, // the chat of mallory_a and zoe
 			{"mallory", "sn_alice_system"},
 			{"mallory", "n_alice_bob"},
