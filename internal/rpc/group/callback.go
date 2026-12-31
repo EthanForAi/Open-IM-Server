@@ -73,6 +73,7 @@ func (g *groupServer) webhookBeforeCreateGroup(ctx context.Context, before *conf
 		datautil.NotNilReplace(&req.GroupInfo.GroupType, resp.GroupType)
 		datautil.NotNilReplace(&req.GroupInfo.NeedVerification, resp.NeedVerification)
 		datautil.NotNilReplace(&req.GroupInfo.LookMemberInfo, resp.LookMemberInfo)
+		datautil.NotNilReplace(&req.GroupInfo.ApplyMemberFriend, resp.ApplyMemberFriend)
 		return nil
 	})
 }
@@ -128,6 +129,9 @@ func (g *groupServer) webhookBeforeMembersJoinGroup(ctx context.Context, before 
 		}
 
 		for _, memberCallbackResp := range resp.MemberCallbackList {
+			if memberCallbackResp == nil || memberCallbackResp.UserID == nil {
+				continue
+			}
 			if _, ok := groupMembersMap[(*memberCallbackResp.UserID)]; ok {
 				if memberCallbackResp.MuteEndTime != nil {
 					groupMembersMap[(*memberCallbackResp.UserID)].MuteEndTime = time.UnixMilli(*memberCallbackResp.MuteEndTime)
@@ -300,6 +304,13 @@ func afterJoinGroupRequests(members []*model.GroupMember, reqMessage string) []*
 	return requests
 }
 
+// notEmptyReplace keeps the value of the request when the business system left the field out of its answer.
+func notEmptyReplace(value *string, answer string) {
+	if answer != "" {
+		*value = answer
+	}
+}
+
 func (g *groupServer) webhookBeforeSetGroupInfo(ctx context.Context, before *config.BeforeConfig, req *group.SetGroupInfoReq) error {
 	return webhook.WithCondition(ctx, before, func(ctx context.Context) error {
 		cbReq := &callbackstruct.CallbackBeforeSetGroupInfoReq{
@@ -341,10 +352,11 @@ func (g *groupServer) webhookBeforeSetGroupInfo(ctx context.Context, before *con
 		if resp.ApplyMemberFriend != nil {
 			req.GroupInfoForSet.ApplyMemberFriend = wrapperspb.Int32(*resp.ApplyMemberFriend)
 		}
-		datautil.NotNilReplace(&req.GroupInfoForSet.GroupID, &resp.GroupID)
-		datautil.NotNilReplace(&req.GroupInfoForSet.GroupName, &resp.GroupName)
-		datautil.NotNilReplace(&req.GroupInfoForSet.FaceURL, &resp.FaceURL)
-		datautil.NotNilReplace(&req.GroupInfoForSet.Introduction, &resp.Introduction)
+		notEmptyReplace(&req.GroupInfoForSet.GroupID, resp.GroupID)
+		notEmptyReplace(&req.GroupInfoForSet.GroupName, resp.GroupName)
+		notEmptyReplace(&req.GroupInfoForSet.Notification, resp.Notification)
+		notEmptyReplace(&req.GroupInfoForSet.FaceURL, resp.FaceURL)
+		notEmptyReplace(&req.GroupInfoForSet.Introduction, resp.Introduction)
 		return nil
 	})
 }
@@ -405,14 +417,31 @@ func (g *groupServer) webhookBeforeSetGroupInfoEx(ctx context.Context, before *c
 			return err
 		}
 
-		datautil.NotNilReplace(&req.GroupID, &resp.GroupID)
-		datautil.NotNilReplace(&req.GroupName, &resp.GroupName)
-		datautil.NotNilReplace(&req.FaceURL, &resp.FaceURL)
-		datautil.NotNilReplace(&req.Introduction, &resp.Introduction)
-		datautil.NotNilReplace(&req.Ex, &resp.Ex)
-		datautil.NotNilReplace(&req.NeedVerification, &resp.NeedVerification)
-		datautil.NotNilReplace(&req.LookMemberInfo, &resp.LookMemberInfo)
-		datautil.NotNilReplace(&req.ApplyMemberFriend, &resp.ApplyMemberFriend)
+		notEmptyReplace(&req.GroupID, resp.GroupID)
+		if resp.GroupName != nil {
+			req.GroupName = resp.GroupName
+		}
+		if resp.Notification != nil {
+			req.Notification = resp.Notification
+		}
+		if resp.FaceURL != nil {
+			req.FaceURL = resp.FaceURL
+		}
+		if resp.Introduction != nil {
+			req.Introduction = resp.Introduction
+		}
+		if resp.Ex != nil {
+			req.Ex = resp.Ex
+		}
+		if resp.NeedVerification != nil {
+			req.NeedVerification = resp.NeedVerification
+		}
+		if resp.LookMemberInfo != nil {
+			req.LookMemberInfo = resp.LookMemberInfo
+		}
+		if resp.ApplyMemberFriend != nil {
+			req.ApplyMemberFriend = resp.ApplyMemberFriend
+		}
 
 		return nil
 	})

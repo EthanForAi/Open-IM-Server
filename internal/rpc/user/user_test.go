@@ -252,14 +252,12 @@ func TestUpdateUserInfo_CannotRaiseOwnLevel(t *testing.T) {
 	require.Equal(t, errs.NoPermissionError, usrCode(t, err))
 }
 
-// KNOWN ISSUE, current behavior. The level sent by the user is written to the field app_manager_level, which nothing reads. The stored field
-// is app_manger_level. Only this misspelling keeps users from raising their own level. The level must not be written at all; correcting the
-// name alone would let every user become a notification account.
-func TestKnownIssue_UpdateUserInfoWritesLevelToUnusedField(t *testing.T) {
+// Users may call this for themselves, so they must not be able to raise their own level.
+func TestUpdateUserInfo_NeverWritesTheLevel(t *testing.T) {
 	f := newUsrFixture(t)
-	_, err := f.srv.UpdateUserInfo(usrAs("alice"), &pbuser.UpdateUserInfoReq{UserInfo: &sdkws.UserInfo{UserID: "alice", AppMangerLevel: constant.AppAdmin}})
+	_, err := f.srv.UpdateUserInfo(usrAs("alice"), &pbuser.UpdateUserInfoReq{UserInfo: &sdkws.UserInfo{UserID: "alice", Nickname: "Al", AppMangerLevel: constant.AppAdmin}})
 	require.NoError(t, err)
-	require.Equal(t, []map[string]any{{"app_manager_level": int32(constant.AppAdmin)}}, f.store.updates)
+	require.Equal(t, []map[string]any{{"nickname": "Al"}}, f.store.updates)
 }
 
 func TestUpdateUserInfoEx_ChangesOnlyGivenFields(t *testing.T) {

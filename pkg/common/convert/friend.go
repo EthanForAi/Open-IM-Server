@@ -48,10 +48,13 @@ func FriendDB2Pb(ctx context.Context, friendDB *model.Friend, getUsers func(ctx 
 		return nil, fmt.Errorf("user not found: %s", friendDB.FriendUserID)
 	}
 
-	return &sdkws.FriendInfo{
-		FriendUser: user,
-		CreateTime: friendDB.CreateTime.Unix(),
-	}, nil
+	friendPb := &sdkws.FriendInfo{}
+	if err := datautil.CopyStructFields(friendPb, friendDB); err != nil {
+		return nil, err
+	}
+	friendPb.FriendUser = user
+	friendPb.CreateTime = friendDB.CreateTime.Unix()
+	return friendPb, nil
 }
 
 func FriendsDB2Pb(ctx context.Context, friendsDB []*model.Friend, getUsers func(ctx context.Context, userIDs []string) (map[string]*sdkws.UserInfo, error)) (friendsPb []*sdkws.FriendInfo, err error) {
@@ -74,10 +77,10 @@ func FriendsDB2Pb(ctx context.Context, friendsDB []*model.Friend, getUsers func(
 			return nil, err
 		}
 
-		friendPb.FriendUser.UserID = users[friend.FriendUserID].UserID
-		friendPb.FriendUser.Nickname = users[friend.FriendUserID].Nickname
-		friendPb.FriendUser.FaceURL = users[friend.FriendUserID].FaceURL
-		friendPb.FriendUser.Ex = users[friend.FriendUserID].Ex
+		friendPb.FriendUser.UserID = friend.FriendUserID
+		friendPb.FriendUser.Nickname = users[friend.FriendUserID].GetNickname() // the user may be missing
+		friendPb.FriendUser.FaceURL = users[friend.FriendUserID].GetFaceURL()
+		friendPb.FriendUser.Ex = users[friend.FriendUserID].GetEx()
 		friendPb.CreateTime = friend.CreateTime.Unix()
 		friendPb.IsPinned = friend.IsPinned
 		friendsPb = append(friendsPb, friendPb)
@@ -116,7 +119,13 @@ func FriendRequestDB2Pb(ctx context.Context, friendRequests []*model.FriendReque
 	res := make([]*sdkws.FriendRequest, 0, len(friendRequests))
 	for _, friendRequest := range friendRequests {
 		toUser := users[friendRequest.ToUserID]
+		if toUser == nil { // the user may be missing
+			toUser = &sdkws.UserInfo{}
+		}
 		fromUser := users[friendRequest.FromUserID]
+		if fromUser == nil {
+			fromUser = &sdkws.UserInfo{}
+		}
 		res = append(res, &sdkws.FriendRequest{
 			FromUserID:    friendRequest.FromUserID,
 			FromNickname:  fromUser.GetNickname(),

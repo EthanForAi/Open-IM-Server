@@ -832,9 +832,8 @@ func TestImportFriends_WebhookCanReplaceList(t *testing.T) {
 	require.Equal(t, []relNotice{{constant.FriendApplicationApprovedNotification, "carol", "alice"}}, f.notices())
 }
 
-// KNOWN ISSUE, current behavior. The list returned by the import webhook is stored without checking that the users exist, and reading a
-// friend list that contains an unknown user panics. One wrong ID makes the whole friend list unreadable. Unknown users must be rejected
-// on import and skipped when reading.
+// KNOWN ISSUE, current behavior. The list returned by the import webhook is stored without checking that the users exist, so
+// the friend list contains a user without a name. Unknown users must be rejected on import.
 func TestKnownIssue_UnknownUserFromImportWebhookBreaksFriendList(t *testing.T) {
 	f := newRelFixture(t)
 	f.srv.config.WebhooksConfig.BeforeImportFriends = config.BeforeConfig{Enable: true, Timeout: 5}
@@ -842,9 +841,9 @@ func TestKnownIssue_UnknownUserFromImportWebhookBreaksFriendList(t *testing.T) {
 	_, err := f.srv.ImportFriends(relAs("imAdmin"), &relation.ImportFriendReq{OwnerUserID: "alice", FriendUserIDs: []string{"bob"}})
 	require.NoError(t, err)
 	require.NotNil(t, f.store.friend("alice", "ghost"))
-	require.Panics(t, func() {
-		_, _ = f.srv.GetPaginationFriends(relAs("alice"), &relation.GetPaginationFriendsReq{UserID: "alice", Pagination: relPaging(1, 10)})
-	})
+	resp, err := f.srv.GetPaginationFriends(relAs("alice"), &relation.GetPaginationFriendsReq{UserID: "alice", Pagination: relPaging(1, 10)})
+	require.NoError(t, err)
+	require.Len(t, resp.FriendsInfo, 2)
 }
 
 func TestGetPaginationFriends(t *testing.T) {

@@ -32,7 +32,6 @@ import (
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/database"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/model"
 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/versionctx"
-	"github.com/openimsdk/open-im-server/v3/pkg/msgprocessor"
 	"github.com/openimsdk/open-im-server/v3/pkg/notification"
 	"github.com/openimsdk/open-im-server/v3/pkg/notification/common_user"
 	"github.com/openimsdk/protocol/constant"
@@ -477,18 +476,19 @@ func (g *NotificationSender) GroupApplicationAcceptedNotification(ctx context.Co
 	if err = g.fillOpUser(ctx, &opUser, group.GroupID); err != nil {
 		return
 	}
-	tips := &sdkws.GroupApplicationAcceptedTips{
-		Group:     group,
-		OpUser:    opUser,
-		HandleMsg: req.HandledMsg,
-		Uuid:      g.uuid(),
-		Request:   request,
-	}
+	uuid := g.uuid()
 	for _, userID := range append(userIDs, req.FromUserID) {
+		// The notification is sent later, so every receiver needs his own tips.
+		tips := &sdkws.GroupApplicationAcceptedTips{
+			Group:      group,
+			OpUser:     opUser,
+			HandleMsg:  req.HandledMsg,
+			ReceiverAs: adminReceiver,
+			Uuid:       uuid,
+			Request:    request,
+		}
 		if userID == req.FromUserID {
 			tips.ReceiverAs = applicantReceiver
-		} else {
-			tips.ReceiverAs = adminReceiver
 		}
 		g.Notification(ctx, mcontext.GetOpUserID(ctx), userID, constant.GroupApplicationAcceptedNotification, tips)
 	}
@@ -521,18 +521,19 @@ func (g *NotificationSender) GroupApplicationRejectedNotification(ctx context.Co
 	if err = g.fillOpUser(ctx, &opUser, group.GroupID); err != nil {
 		return
 	}
-	tips := &sdkws.GroupApplicationRejectedTips{
-		Group:     group,
-		OpUser:    opUser,
-		HandleMsg: req.HandledMsg,
-		Uuid:      g.uuid(),
-		Request:   request,
-	}
+	uuid := g.uuid()
 	for _, userID := range append(userIDs, req.FromUserID) {
+		// The notification is sent later, so every receiver needs his own tips.
+		tips := &sdkws.GroupApplicationRejectedTips{
+			Group:      group,
+			OpUser:     opUser,
+			HandleMsg:  req.HandledMsg,
+			ReceiverAs: adminReceiver,
+			Uuid:       uuid,
+			Request:    request,
+		}
 		if userID == req.FromUserID {
 			tips.ReceiverAs = applicantReceiver
-		} else {
-			tips.ReceiverAs = adminReceiver
 		}
 		g.Notification(ctx, mcontext.GetOpUserID(ctx), userID, constant.GroupApplicationRejectedNotification, tips)
 	}
@@ -583,11 +584,11 @@ func (g *NotificationSender) MemberKickedNotification(ctx context.Context, tips 
 	g.Notification(ctx, mcontext.GetOpUserID(ctx), tips.Group.GroupID, constant.MemberKickedNotification, tips, notification.WithSendMessage(SendMessage))
 }
 
-func (g *NotificationSender) GroupApplicationAgreeMemberEnterNotification(ctx context.Context, groupID string, SendMessage *bool, invitedOpUserID string, entrantUserID ...string) error {
-	return g.groupApplicationAgreeMemberEnterNotification(ctx, groupID, SendMessage, invitedOpUserID, entrantUserID...)
+func (g *NotificationSender) GroupApplicationAgreeMemberEnterNotification(ctx context.Context, groupID string, SendMessage *bool, invitedOpUserID string, entrantUserID ...string) {
+	g.groupApplicationAgreeMemberEnterNotification(ctx, groupID, SendMessage, invitedOpUserID, entrantUserID...)
 }
 
-func (g *NotificationSender) groupApplicationAgreeMemberEnterNotification(ctx context.Context, groupID string, SendMessage *bool, invitedOpUserID string, entrantUserID ...string) error {
+func (g *NotificationSender) groupApplicationAgreeMemberEnterNotification(ctx context.Context, groupID string, SendMessage *bool, invitedOpUserID string, entrantUserID ...string) {
 	var err error
 	defer func() {
 		if err != nil {
@@ -595,28 +596,14 @@ func (g *NotificationSender) groupApplicationAgreeMemberEnterNotification(ctx co
 		}
 	}()
 
-	if !g.config.RpcConfig.EnableHistoryForNewMembers {
-		conversationID := msgprocessor.GetConversationIDBySessionType(constant.ReadGroupChatType, groupID)
-		maxSeq, err := g.msgClient.GetConversationMaxSeq(ctx, conversationID)
-		if err != nil {
-			return err
-		}
-		if err := g.msgClient.SetUserConversationsMinSeq(ctx, conversationID, entrantUserID, maxSeq+1); err != nil {
-			return err
-		}
-	}
-	if err := g.conversationClient.CreateGroupChatConversations(ctx, groupID, entrantUserID); err != nil {
-		return err
-	}
-
 	var group *sdkws.GroupInfo
 	group, err = g.getGroupInfo(ctx, groupID)
 	if err != nil {
-		return err
+		return
 	}
 	users, err := g.getGroupMembers(ctx, groupID, entrantUserID)
 	if err != nil {
-		return err
+		return
 	}
 
 	tips := &sdkws.MemberInvitedTips{
@@ -625,21 +612,20 @@ func (g *NotificationSender) groupApplicationAgreeMemberEnterNotification(ctx co
 	}
 	opUserID := mcontext.GetOpUserID(ctx)
 	if err = g.fillUserByUserID(ctx, opUserID, &tips.OpUser, tips.Group.GroupID); err != nil {
-		return nil
+		return
 	}
 	if invitedOpUserID == opUserID {
 		tips.InviterUser = tips.OpUser
 	} else {
 		if err = g.fillUserByUserID(ctx, invitedOpUserID, &tips.InviterUser, tips.Group.GroupID); err != nil {
-			return err
+			return
 		}
 	}
 	g.setVersion(ctx, &tips.GroupMemberVersion, &tips.GroupMemberVersionID, database.GroupMemberVersionName, tips.Group.GroupID)
 	g.Notification(ctx, mcontext.GetOpUserID(ctx), group.GroupID, constant.MemberInvitedNotification, tips, notification.WithSendMessage(SendMessage))
-	return nil
 }
 
-func (g *NotificationSender) MemberEnterNotification(ctx context.Context, groupID string, entrantUserID string) error {
+func (g *NotificationSender) MemberEnterNotification(ctx context.Context, groupID string, entrantUserID string) {
 	var err error
 	defer func() {
 		if err != nil {
@@ -647,27 +633,14 @@ func (g *NotificationSender) MemberEnterNotification(ctx context.Context, groupI
 		}
 	}()
 
-	if !g.config.RpcConfig.EnableHistoryForNewMembers {
-		conversationID := msgprocessor.GetConversationIDBySessionType(constant.ReadGroupChatType, groupID)
-		maxSeq, err := g.msgClient.GetConversationMaxSeq(ctx, conversationID)
-		if err != nil {
-			return err
-		}
-		if err := g.msgClient.SetUserConversationsMinSeq(ctx, conversationID, []string{entrantUserID}, maxSeq+1); err != nil {
-			return err
-		}
-	}
-	if err := g.conversationClient.CreateGroupChatConversations(ctx, groupID, []string{entrantUserID}); err != nil {
-		return err
-	}
 	var group *sdkws.GroupInfo
 	group, err = g.getGroupInfo(ctx, groupID)
 	if err != nil {
-		return err
+		return
 	}
 	user, err := g.getGroupMember(ctx, groupID, entrantUserID)
 	if err != nil {
-		return err
+		return
 	}
 
 	tips := &sdkws.MemberEnterTips{
@@ -677,7 +650,6 @@ func (g *NotificationSender) MemberEnterNotification(ctx context.Context, groupI
 	}
 	g.setVersion(ctx, &tips.GroupMemberVersion, &tips.GroupMemberVersionID, database.GroupMemberVersionName, tips.Group.GroupID)
 	g.Notification(ctx, mcontext.GetOpUserID(ctx), group.GroupID, constant.MemberEnterNotification, tips)
-	return nil
 }
 
 func (g *NotificationSender) GroupDismissedNotification(ctx context.Context, tips *sdkws.GroupDismissedTips, SendMessage *bool) {

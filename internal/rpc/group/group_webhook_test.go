@@ -122,14 +122,12 @@ func TestGroupWebhook_BeforeCreateGroup(t *testing.T) {
 	require.EqualValues(t, 1, g.LookMemberInfo)
 }
 
-// KNOWN ISSUE, current behavior. The answer to BeforeCreateGroup has applyMemberFriend, but unlike the other fields it
-// is not taken over. The group should be created with the value of the business system.
-func TestKnownIssue_BeforeCreateGroupIgnoresApplyMemberFriend(t *testing.T) {
+func TestGroupWebhook_BeforeCreateGroupSetsApplyMemberFriend(t *testing.T) {
 	e := newGroupEnv(t)
 	e.useWebhooks(map[string]string{callbackstruct.CallbackBeforeCreateGroupCommand: `{"applyMemberFriend":1}`})
 	e.cfg.WebhooksConfig.BeforeCreateGroup = envBefore
 	require.NoError(t, envCreate(e))
-	require.Zero(t, e.db.group("new").ApplyMemberFriend) // should be 1
+	require.EqualValues(t, 1, e.db.group("new").ApplyMemberFriend)
 }
 
 func TestGroupWebhook_BeforeMembersJoinChangesMembers(t *testing.T) {
@@ -155,13 +153,13 @@ func TestGroupWebhook_BeforeMembersJoinChangesMembers(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. An entry without userID in the answer of the business system panics. It should be
-// skipped or reported as an error.
-func TestKnownIssue_MemberCallbackWithoutUserIDPanics(t *testing.T) {
+func TestGroupWebhook_MemberWithoutUserIDIsSkipped(t *testing.T) {
 	e := newGroupEnv(t)
-	e.useWebhooks(map[string]string{callbackstruct.CallbackBeforeMembersJoinGroupCommand: `{"memberCallbackList":[{"nickname":"N"}]}`})
+	e.useWebhooks(map[string]string{callbackstruct.CallbackBeforeMembersJoinGroupCommand: `{"memberCallbackList":[null,{"nickname":"N"},{"userID":"stranger1","ex":"X"}]}`})
 	e.cfg.WebhooksConfig.BeforeMemberJoinGroup = envBefore
-	require.Panics(t, func() { _ = envInvite(e) })
+	require.NoError(t, envInvite(e))
+	require.Empty(t, e.db.member(envGroup, "stranger1").Nickname)
+	require.Equal(t, "X", e.db.member(envGroup, "stranger1").Ex)
 }
 
 func TestGroupWebhook_BeforeInviteAndApplyRequests(t *testing.T) {
@@ -184,17 +182,15 @@ func TestGroupWebhook_BeforeInviteAndApplyRequests(t *testing.T) {
 	require.Equal(t, "hi", req["reqMessage"])
 }
 
-// KNOWN ISSUE, current behavior. The group type is converted with string(int32), which makes the character U+0002 out of
-// the type 2. The business system should get "2".
-func TestKnownIssue_WebhookGroupTypeIsAControlCharacter(t *testing.T) {
+func TestGroupWebhook_GroupTypeIsANumber(t *testing.T) {
 	e := newGroupEnv(t)
 	hooks := e.useWebhooks(nil)
 	e.cfg.WebhooksConfig.BeforeApplyJoinGroup, e.cfg.WebhooksConfig.AfterDismissGroup = envBefore, envAfter
 	require.NoError(t, envJoinDirectly(e))
 	_, err := e.s.DismissGroup(asUser("owner"), &pbgroup.DismissGroupReq{GroupID: envGroup})
 	require.NoError(t, err)
-	require.Equal(t, "\x02", hooks.received(t, callbackstruct.CallbackBeforeJoinGroupCommand)[0]["groupType"])
-	require.Equal(t, "\x02", hooks.received(t, callbackstruct.CallbackAfterDisMissGroupCommand)[0]["groupType"])
+	require.Equal(t, "2", hooks.received(t, callbackstruct.CallbackBeforeJoinGroupCommand)[0]["groupType"])
+	require.Equal(t, "2", hooks.received(t, callbackstruct.CallbackAfterDisMissGroupCommand)[0]["groupType"])
 }
 
 func TestGroupWebhook_BeforeSetGroupInfoChangesRequest(t *testing.T) {
@@ -234,24 +230,23 @@ func TestGroupWebhook_BeforeSetGroupMemberInfo(t *testing.T) {
 	require.EqualValues(t, constant.GroupAdmin, m.RoleLevel)
 }
 
-// KNOWN ISSUE, current behavior. Fields the business system leaves out of its answer replace the ones of the request
-// with an empty value, even the group id. With a plain "go on" no group info can be changed any more, and an answer that
-// only has the group id drops the changes while reporting success. Missing fields should keep the request.
-func TestKnownIssue_BeforeSetGroupInfoAnswerWipesRequest(t *testing.T) {
+// Fields the business system leaves out of its answer keep the value of the request.
+func TestGroupWebhook_BeforeSetGroupInfoKeepsMissingFields(t *testing.T) {
 	for variant, command := range map[string]string{"plain": callbackstruct.CallbackBeforeSetGroupInfoCommand, "ex": callbackstruct.CallbackBeforeSetGroupInfoExCommand} {
-		for name, answer := range map[string]string{"go on": `{"actionCode":0,"errCode":0}`, "only group id": `{"groupID":"g1"}`} {
+		for name, answer := range map[string]string{"go on": `{"actionCode":0,"errCode":0}`, "only group id": `{"groupID":"g1"}`, "one field": `{"faceURL":"checked"}`} {
 			t.Run(variant+"/"+name, func(t *testing.T) {
 				e := newGroupEnv(t)
 				e.useWebhooks(map[string]string{command: answer})
 				e.cfg.WebhooksConfig.BeforeSetGroupInfo, e.cfg.WebhooksConfig.BeforeSetGroupInfoEx = envBefore, envBefore
-				err := envInfoChange{name: envPtr("new"), introduction: envPtr("new")}.apply(e, "owner", variant)
-				if name == "go on" {
-					requireEnvCode(t, codeNotFound, err) // looks for the group ""
-				} else {
-					require.NoError(t, err)
+				require.NoError(t, envInfoChange{name: envPtr("n"), announcement: envPtr("a"), introduction: envPtr("i"), face: envPtr("f"), ex: envPtr("x"),
+					verify: envPtr[int32](1), look: envPtr[int32](1), friend: envPtr[int32](1)}.apply(e, "owner", variant))
+				face := "f"
+				if name == "one field" {
+					face = "checked"
 				}
-				require.Equal(t, "name-g1", e.db.group(envGroup).GroupName)
-				e.requireUntouched()
+				g := e.db.group(envGroup)
+				require.Equal(t, []string{"n", "a", "i", face, "x"}, []string{g.GroupName, g.Notification, g.Introduction, g.FaceURL, g.Ex})
+				require.Equal(t, []int32{1, 1, 1}, []int32{g.NeedVerification, g.LookMemberInfo, g.ApplyMemberFriend})
 			})
 		}
 	}
@@ -336,9 +331,7 @@ func TestGroupWebhook_AfterJoinOnlyForMembers(t *testing.T) {
 	require.Empty(t, hooks.received(t, callbackstruct.CallbackAfterJoinGroupCommand))
 }
 
-// KNOWN ISSUE, current behavior. AfterCreateGroup gets all users as ordinary members, on top of the owner and the
-// admins, who are in the list twice with different roles. Everybody should be there once.
-func TestKnownIssue_AfterCreateGroupListsOwnerAndAdminsTwice(t *testing.T) {
+func TestGroupWebhook_AfterCreateGroupListsEverybodyOnce(t *testing.T) {
 	e := newGroupEnv(t)
 	hooks := e.useWebhooks(nil)
 	e.cfg.WebhooksConfig.AfterCreateGroup = envAfter
@@ -346,27 +339,20 @@ func TestKnownIssue_AfterCreateGroupListsOwnerAndAdminsTwice(t *testing.T) {
 	req := hooks.received(t, callbackstruct.CallbackAfterCreateGroupCommand)[0]
 	require.Equal(t, "new", req["groupID"])
 	member := func(id string, role float64) any { return map[string]any{"userID": id, "roleLevel": role} }
-	require.ElementsMatch(t, []any{
-		member("stranger1", 100), member("stranger2", 60),
-		member("member1", 20), member("stranger2", 20), member("stranger1", 20),
-	}, req["initMemberList"])
+	require.ElementsMatch(t, []any{member("stranger1", 100), member("stranger2", 60), member("member1", 20)}, req["initMemberList"])
 }
 
-// KNOWN ISSUE, current behavior. When the members are deleted too, they are read after the deletion, so the business
-// system gets no members. It should get those who were in the group.
-func TestKnownIssue_AfterDismissGroupLosesDeletedMembers(t *testing.T) {
+func TestGroupWebhook_AfterDismissGroupHasDeletedMembers(t *testing.T) {
 	e := newGroupEnv(t)
 	hooks := e.useWebhooks(nil)
 	e.cfg.WebhooksConfig.AfterDismissGroup = envAfter
 	_, err := e.s.DismissGroup(asUser("owner"), &pbgroup.DismissGroupReq{GroupID: envGroup, DeleteMember: true})
 	require.NoError(t, err)
-	require.Empty(t, hooks.received(t, callbackstruct.CallbackAfterDisMissGroupCommand)[0]["membersID"])
+	require.Empty(t, e.db.userIDs(envGroup))
+	require.Equal(t, []any{"owner", "admin1", "admin2", "member1", "member2"}, hooks.received(t, callbackstruct.CallbackAfterDisMissGroupCommand)[0]["membersID"])
 }
 
-// KNOWN ISSUE, current behavior. The answer to both callbacks before a change of the group info has a notification
-// (the announcement), but unlike the other fields it is not taken over. The announcement of the business system should
-// be stored.
-func TestKnownIssue_BeforeSetGroupInfoIgnoresAnnouncement(t *testing.T) {
+func TestGroupWebhook_BeforeSetGroupInfoChangesAnnouncement(t *testing.T) {
 	for variant, command := range map[string]string{"plain": callbackstruct.CallbackBeforeSetGroupInfoCommand, "ex": callbackstruct.CallbackBeforeSetGroupInfoExCommand} {
 		t.Run(variant, func(t *testing.T) {
 			e := newGroupEnv(t)
@@ -374,7 +360,7 @@ func TestKnownIssue_BeforeSetGroupInfoIgnoresAnnouncement(t *testing.T) {
 			e.cfg.WebhooksConfig.BeforeSetGroupInfo, e.cfg.WebhooksConfig.BeforeSetGroupInfoEx = envBefore, envBefore
 			require.NoError(t, envInfoChange{announcement: envPtr("asked")}.apply(e, "owner", variant))
 			require.Equal(t, "N", e.db.group(envGroup).GroupName)
-			require.Equal(t, "asked", e.db.group(envGroup).Notification) // should be checked
+			require.Equal(t, "checked", e.db.group(envGroup).Notification)
 		})
 	}
 }

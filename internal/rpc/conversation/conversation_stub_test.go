@@ -161,6 +161,9 @@ func (d *convStubDB) CreateConversation(_ context.Context, conversations []*mode
 		return err
 	}
 	for _, c := range conversations {
+		if err := d.fail["CreateConversation "+c.OwnerUserID]; err != nil {
+			return err
+		}
 		saved := *c
 		d.created = append(d.created, &saved)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/openimsdk/open-im-server/v3/pkg/dbbuild"
 	"github.com/openimsdk/open-im-server/v3/pkg/rpcli"
 
+	"go.mongodb.org/mongo-driver/mongo"
 	"google.golang.org/grpc"
 
 	"github.com/openimsdk/open-im-server/v3/pkg/common/config"
@@ -145,7 +146,7 @@ func (c *conversationServer) GetSortedConversationList(ctx context.Context, req 
 			return nil, err
 		}
 	} else {
-		conversationIDs = req.ConversationIDs
+		conversationIDs = datautil.Distinct(req.ConversationIDs)
 	}
 
 	conversations, err := c.conversationDatabase.FindConversations(ctx, req.UserID, conversationIDs)
@@ -155,6 +156,8 @@ func (c *conversationServer) GetSortedConversationList(ctx context.Context, req 
 	if len(conversations) == 0 {
 		return nil, errs.ErrRecordNotFound.Wrap()
 	}
+	// Only the conversations of the user, the request may name others.
+	conversationIDs = datautil.Slice(conversations, func(e *dbModel.Conversation) string { return e.ConversationID })
 	maxSeqs, err := c.msgClient.GetMaxSeqs(ctx, conversationIDs)
 	if err != nil {
 		return nil, err
@@ -183,40 +186,38 @@ func (c *conversationServer) GetSortedConversationList(ctx context.Context, req 
 		unreadTotal += unreadCount
 	}
 
-	conversation_isPinTime := make(map[int64]string)
-	conversation_notPinTime := make(map[int64]string)
-
+	sortTimes := make(map[string]int64, len(conversations))
+	elems := make([]*pbconversation.ConversationElem, 0, len(conversations))
 	for _, v := range conversations {
-		conversationID := v.ConversationID
-		var time int64
-		if _, ok := conversationMsg[conversationID]; ok {
-			time = conversationMsg[conversationID].MsgInfo.LatestMsgRecvTime
+		elem, ok := conversationMsg[v.ConversationID]
+		if ok {
+			sortTimes[v.ConversationID] = elem.MsgInfo.LatestMsgRecvTime
 		} else {
-			conversationMsg[conversationID] = &pbconversation.ConversationElem{
-				ConversationID: conversationID,
-				IsPinned:       v.IsPinned,
-				MsgInfo:        nil,
-			}
-			time = v.CreateTime.UnixMilli()
+			elem = &pbconversation.ConversationElem{ConversationID: v.ConversationID}
+			sortTimes[v.ConversationID] = v.CreateTime.UnixMilli()
 		}
-
-		conversationMsg[conversationID].RecvMsgOpt = v.RecvMsgOpt
-		if v.IsPinned {
-			conversationMsg[conversationID].IsPinned = v.IsPinned
-			conversation_isPinTime[time] = conversationID
-			continue
-		}
-		conversation_notPinTime[time] = conversationID
+		elem.RecvMsgOpt = v.RecvMsgOpt
+		elem.IsPinned = v.IsPinned
+		elem.UnreadCount = conversation_unreadCount[v.ConversationID]
+		elems = append(elems, elem)
 	}
+	// Pinned first, then newest first. The ID keeps the pages stable when the time is the same.
+	sort.Slice(elems, func(i, j int) bool {
+		a, b := elems[i], elems[j]
+		if a.IsPinned != b.IsPinned {
+			return a.IsPinned
+		}
+		if sortTimes[a.ConversationID] != sortTimes[b.ConversationID] {
+			return sortTimes[a.ConversationID] > sortTimes[b.ConversationID]
+		}
+		return a.ConversationID < b.ConversationID
+	})
+
 	resp = &pbconversation.GetSortedConversationListResp{
-		ConversationTotal: int64(len(chatLogs)),
-		ConversationElems: []*pbconversation.ConversationElem{},
+		ConversationTotal: int64(len(elems)),
+		ConversationElems: elems,
 		UnreadTotal:       unreadTotal,
 	}
-
-	c.conversationSort(conversation_isPinTime, resp, conversation_unreadCount, conversationMsg)
-	c.conversationSort(conversation_notPinTime, resp, conversation_unreadCount, conversationMsg)
-
 	resp.ConversationElems = datautil.Paginate(resp.ConversationElems, int(req.Pagination.GetPageNumber()), int(req.Pagination.GetShowNumber()))
 	return resp, nil
 }
@@ -259,7 +260,7 @@ func (c *conversationServer) getConversations(ctx context.Context, ownerUserID s
 
 // Deprecated
 func (c *conversationServer) SetConversation(ctx context.Context, req *pbconversation.SetConversationReq) (*pbconversation.SetConversationResp, error) {
-	if err := authverify.CheckAccess(ctx, req.GetConversation().GetUserID()); err != nil {
+	if err := authverify.CheckAccess(ctx, req.GetConversation().GetOwnerUserID()); err != nil {
 		return nil, err
 	}
 	var conversation dbModel.Conversation
@@ -277,19 +278,35 @@ func (c *conversationServer) SetConversation(ctx context.Context, req *pbconvers
 	return resp, nil
 }
 
+func checkConversationSettings(req *pbconversation.ConversationReq) error {
+	if req.RecvMsgOpt != nil && !datautil.Contain(req.RecvMsgOpt.Value, constant.ReceiveMessage, constant.NotReceiveMessage, constant.ReceiveNotNotifyMessage) {
+		return errs.ErrArgs.WrapMsg("recvMsgOpt is invalid")
+	}
+	if req.BurnDuration.GetValue() < 0 {
+		return errs.ErrArgs.WrapMsg("burnDuration is negative")
+	}
+	if req.MsgDestructTime.GetValue() < 0 {
+		return errs.ErrArgs.WrapMsg("msgDestructTime is negative")
+	}
+	return nil
+}
+
 func (c *conversationServer) SetConversations(ctx context.Context, req *pbconversation.SetConversationsReq) (*pbconversation.SetConversationsResp, error) {
 	for _, userID := range req.UserIDs {
 		if err := authverify.CheckAccess(ctx, userID); err != nil {
 			return nil, err
 		}
 	}
+	if err := checkConversationSettings(req.Conversation); err != nil {
+		return nil, err
+	}
 	if req.Conversation.ConversationType == constant.WriteGroupChatType {
 		groupInfo, err := c.groupClient.GetGroupInfo(ctx, req.Conversation.GroupID)
 		if err != nil {
+			if errs.ErrRecordNotFound.Is(err) {
+				return nil, servererrs.ErrGroupIDNotFound.WrapMsg(req.Conversation.GroupID)
+			}
 			return nil, err
-		}
-		if groupInfo == nil {
-			return nil, servererrs.ErrGroupIDNotFound.WrapMsg(req.Conversation.GroupID)
 		}
 		if groupInfo.Status == constant.GroupStatusDismissed {
 			return nil, servererrs.ErrDismissedAlready.WrapMsg("group dismissed")
@@ -311,17 +328,11 @@ func (c *conversationServer) SetConversations(ctx context.Context, req *pbconver
 		}
 	}
 
-	var conversation dbModel.Conversation
-	conversation.ConversationID = req.Conversation.ConversationID
-	conversation.ConversationType = req.Conversation.ConversationType
-	conversation.UserID = req.Conversation.UserID
-	conversation.GroupID = req.Conversation.GroupID
-	conversation.CreateTime = time.Now()
-
 	m, conversation, err := UpdateConversationsMap(ctx, req)
 	if err != nil {
 		return nil, err
 	}
+	conversation.CreateTime = time.Now()
 
 	for userID := range conversationMap {
 		unequal := UserUpdateCheckMap(ctx, userID, req.Conversation, conversationMap[userID])
@@ -381,59 +392,48 @@ func (c *conversationServer) UpdateConversationsByUser(ctx context.Context, req 
 
 // create conversation without notification for msg redis transfer.
 func (c *conversationServer) CreateSingleChatConversations(ctx context.Context, req *pbconversation.CreateSingleChatConversationsReq) (*pbconversation.CreateSingleChatConversationsResp, error) {
-	var conversation dbModel.Conversation
-	conversation.CreateTime = time.Now()
-
+	var conversations []*dbModel.Conversation
+	add := func(ownerUserID, userID string) {
+		conversations = append(conversations, &dbModel.Conversation{
+			OwnerUserID:      ownerUserID,
+			UserID:           userID,
+			ConversationID:   req.ConversationID,
+			ConversationType: req.ConversationType,
+			CreateTime:       time.Now(),
+		})
+	}
 	switch req.ConversationType {
 	case constant.SingleChatType:
-		// sendUser create
-		conversation.ConversationID = req.ConversationID
-		conversation.ConversationType = req.ConversationType
-		conversation.OwnerUserID = req.SendID
-		conversation.UserID = req.RecvID
-
-		if err := c.webhookBeforeCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.BeforeCreateSingleChatConversations, &conversation); err != nil && err != servererrs.ErrCallbackContinue {
-			return nil, err
-		}
-
-		err := c.conversationDatabase.CreateConversation(ctx, []*dbModel.Conversation{&conversation})
-		if err != nil {
-			log.ZWarn(ctx, "create conversation failed", err, "conversation", conversation)
-		}
-
-		c.webhookAfterCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.AfterCreateSingleChatConversations, &conversation)
-
-		// recvUser create
-		conversation2 := conversation
-		conversation2.OwnerUserID = req.RecvID
-		conversation2.UserID = req.SendID
-
-		if err := c.webhookBeforeCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.BeforeCreateSingleChatConversations, &conversation); err != nil && err != servererrs.ErrCallbackContinue {
-			return nil, err
-		}
-
-		err = c.conversationDatabase.CreateConversation(ctx, []*dbModel.Conversation{&conversation2})
-		if err != nil {
-			log.ZWarn(ctx, "create conversation failed", err, "conversation2", conversation)
-		}
-
-		c.webhookAfterCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.AfterCreateSingleChatConversations, &conversation2)
+		add(req.SendID, req.RecvID)
+		add(req.RecvID, req.SendID)
 	case constant.NotificationChatType:
-		conversation.ConversationID = req.ConversationID
-		conversation.ConversationType = req.ConversationType
-		conversation.OwnerUserID = req.RecvID
-		conversation.UserID = req.SendID
+		add(req.RecvID, req.SendID)
+	}
 
-		if err := c.webhookBeforeCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.BeforeCreateSingleChatConversations, &conversation); err != nil && err != servererrs.ErrCallbackContinue {
+	// Ask for both sides before creating one, so a rejection does not leave half a chat.
+	for _, conversation := range conversations {
+		if err := c.webhookBeforeCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.BeforeCreateSingleChatConversations, conversation); err != nil && err != servererrs.ErrCallbackContinue {
 			return nil, err
 		}
+	}
 
-		err := c.conversationDatabase.CreateConversation(ctx, []*dbModel.Conversation{&conversation})
-		if err != nil {
-			log.ZWarn(ctx, "create conversation failed", err, "conversation2", conversation)
+	var createErr error
+	for _, conversation := range conversations {
+		if err := c.conversationDatabase.CreateConversation(ctx, []*dbModel.Conversation{conversation}); err != nil {
+			if mongo.IsDuplicateKeyError(err) { // the user has the conversation already, for example because he changed its settings
+				log.ZDebug(ctx, "conversation exists", "conversation", conversation)
+				continue
+			}
+			log.ZWarn(ctx, "create conversation failed", err, "conversation", conversation)
+			if createErr == nil {
+				createErr = err
+			}
+			continue // the other side can still get its conversation
 		}
-
-		c.webhookAfterCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.AfterCreateSingleChatConversations, &conversation)
+		c.webhookAfterCreateSingleChatConversations(ctx, &c.config.WebhooksConfig.AfterCreateSingleChatConversations, conversation)
+	}
+	if createErr != nil {
+		return nil, createErr
 	}
 
 	return &pbconversation.CreateSingleChatConversationsResp{}, nil
@@ -535,28 +535,6 @@ func (c *conversationServer) GetConversationOfflinePushUserIDs(ctx context.Conte
 		delete(userIDSet, userID)
 	}
 	return &pbconversation.GetConversationOfflinePushUserIDsResp{UserIDs: datautil.Keys(userIDSet)}, nil
-}
-
-func (c *conversationServer) conversationSort(conversations map[int64]string, resp *pbconversation.GetSortedConversationListResp, conversation_unreadCount map[string]int64, conversationMsg map[string]*pbconversation.ConversationElem) {
-	keys := []int64{}
-	for key := range conversations {
-		keys = append(keys, key)
-	}
-
-	sort.Slice(keys, func(i, j int) bool {
-		return keys[i] > keys[j]
-	})
-	index := 0
-
-	cons := make([]*pbconversation.ConversationElem, len(conversations))
-	for _, v := range keys {
-		conversationID := conversations[v]
-		conversationElem := conversationMsg[conversationID]
-		conversationElem.UnreadCount = conversation_unreadCount[conversationID]
-		cons[index] = conversationElem
-		index++
-	}
-	resp.ConversationElems = append(resp.ConversationElems, cons...)
 }
 
 func (c *conversationServer) getConversationInfo(ctx context.Context, chatLogs map[string]*sdkws.MsgData, userID string) (map[string]*pbconversation.ConversationElem, error) {
@@ -785,6 +763,10 @@ func (c *conversationServer) DeleteConversations(ctx context.Context, req *pbcon
 	}
 	if req.NeedDeleteTime == 0 && len(req.ConversationIDs) == 0 {
 		return nil, errs.ErrArgs.WrapMsg("need_delete_time or conversationIDs need be set")
+	}
+
+	if req.NeedDeleteTime < 0 {
+		return nil, errs.ErrArgs.WrapMsg("need_delete_time is negative")
 	}
 
 	if req.NeedDeleteTime != 0 && len(req.ConversationIDs) != 0 {
