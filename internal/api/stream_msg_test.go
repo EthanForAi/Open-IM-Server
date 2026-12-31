@@ -44,7 +44,7 @@ func streamed(t *testing.T, calls []apiCall) (text string, ends int) {
 func TestPutStream_AppendsTheBodyInOrder(t *testing.T) {
 	for name, body := range map[string]string{
 		"empty": "", "short": "hello", "one buffer": strings.Repeat("a", 256), "one more byte": strings.Repeat("a", 257),
-		"many buffers": strings.Repeat("0123456789", 300), "wide characters": strings.Repeat("中文", 10),
+		"many buffers": strings.Repeat("0123456789", 300), "wide characters": strings.Repeat("\u4e2d\u6587", 10),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, reg := newAPIRouter(t, apiTestConfig())
@@ -118,7 +118,7 @@ func TestPutStream_InterruptedUploadIsNotFinished(t *testing.T) {
 }
 
 func TestUTF8Reader_NeverSplitsACharacter(t *testing.T) {
-	r := NewUTF8Reader(iotest.OneByteReader(strings.NewReader("a中é😀b")))
+	r := NewUTF8Reader(iotest.OneByteReader(strings.NewReader("a\u4e2d\u00e9\U0001f600b")))
 	b := make([]byte, 16)
 	var parts []string
 	for {
@@ -129,15 +129,15 @@ func TestUTF8Reader_NeverSplitsACharacter(t *testing.T) {
 		}
 		parts = append(parts, string(b[:n]))
 	}
-	assert.Equal(t, []string{"a", "中", "é", "😀", "b"}, parts)
+	assert.Equal(t, []string{"a", "\u4e2d", "\u00e9", "\U0001f600", "b"}, parts)
 }
 
 func TestPutStream_WideTextLongerThanTheBuffer(t *testing.T) {
 	for _, n := range []int{85, 86, 256, 5000} {
 		r, reg := newAPIRouter(t, apiTestConfig())
-		require.Zero(t, serveAPI(r, http.MethodPut, streamPath, streamHeader, strings.NewReader(strings.Repeat("中", n))).ErrCode)
+		require.Zero(t, serveAPI(r, http.MethodPut, streamPath, streamHeader, strings.NewReader(strings.Repeat("\u4e2d", n))).ErrCode)
 		text, ends := streamed(t, reg.calls)
-		assert.Equal(t, n, strings.Count(text, "中"))
+		assert.Equal(t, n, strings.Count(text, "\u4e2d"))
 		assert.Equal(t, 1, ends)
 	}
 }

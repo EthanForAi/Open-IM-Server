@@ -256,13 +256,13 @@ jobs:
 
       - name: Build Docker Image
         run: |
-          IMAGE_NAME="${{ github.event.repository.name }}-test"
+          IMAGE_NAME="openim-server-test"
           CONTAINER_NAME="${{ github.event.repository.name }}-container"
           docker build -t $IMAGE_NAME .
 
       - name: Run Docker Container
         run: |
-          IMAGE_NAME="${{ github.event.repository.name }}-test"
+          IMAGE_NAME="openim-server-test"
           CONTAINER_NAME="${{ github.event.repository.name }}-container"
           docker run --name $CONTAINER_NAME -d $IMAGE_NAME
           docker ps -a
