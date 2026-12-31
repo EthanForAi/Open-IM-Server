@@ -23,6 +23,7 @@ import (
 	"github.com/go-playground/validator/v10"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/openimsdk/protocol/constant"
 	"github.com/openimsdk/protocol/msg"
 	"github.com/openimsdk/protocol/push"
 	"github.com/openimsdk/protocol/sdkws"
@@ -156,6 +157,12 @@ func (g *GrpcHandler) SendMessage(ctx context.Context, data *Req) ([]byte, error
 
 	if err := g.validate.Struct(&msgData); err != nil {
 		return nil, errs.WrapMsg(err, "SendMessage: message data validation failed", "action", "validate", "dataType", "MsgData")
+	}
+
+	// Notifications skip the membership and blacklist checks, so only the server may create them.
+	if msgData.SessionType == constant.NotificationChatType ||
+		(msgData.ContentType >= constant.NotificationBegin && msgData.ContentType <= constant.NotificationEnd) {
+		return nil, errs.ErrNoPermission.WrapMsg("clients can not send notifications", "contentType", msgData.ContentType, "sessionType", msgData.SessionType)
 	}
 
 	req := msg.SendMsgReq{MsgData: &msgData}
