@@ -214,23 +214,26 @@ func TestGetActiveGroup(t *testing.T) {
 	require.True(t, errs.ErrNoPermission.Is(err), "%v", err)
 }
 
-// KNOWN ISSUE, current behavior. Groups which no longer exist are missing in the list of group infos, but the code
-// reads both lists by the same index. It panics. The fallback to the group ID a few lines below was meant for this.
-func TestKnownIssue_ActiveGroupsPanicWhenGroupIsMissing(t *testing.T) {
+func TestGetActiveGroup_GroupNoLongerExists(t *testing.T) {
 	h := newMT(t)
 	h.store.groupCounts = []*model.GroupCount{{GroupID: "gone", Count: 25}, {GroupID: "g1", Count: 15}}
 	req := &pbmsg.GetActiveGroupReq{Pagination: &sdkws.RequestPagination{PageNumber: 1, ShowNumber: 10}}
-	require.Panics(t, func() { _, _ = h.s.GetActiveGroup(h.ctx("imAdmin"), req) })
+	resp, err := h.s.GetActiveGroup(h.ctx("imAdmin"), req)
+	require.NoError(t, err)
+	require.Len(t, resp.Groups, 2)
+	require.Equal(t, "gone", resp.Groups[0].Group.GroupName, "the ID stands in for the name")
+	require.Equal(t, int64(25), resp.Groups[0].Count)
+	require.Equal(t, h.world.groups["g1"].GroupName, resp.Groups[1].Group.GroupName)
+	require.Equal(t, int64(15), resp.Groups[1].Count)
 }
 
-// KNOWN ISSUE, current behavior. These requests have no check for a missing pagination, so the handler dereferences nil
-// and the caller gets "internal error" instead of "invalid arguments".
-func TestKnownIssue_StatisticsPanicWithoutPagination(t *testing.T) {
+// The checks of these requests, which come with the protocol, let a missing pagination through.
+func TestStatistics_WithoutPagination(t *testing.T) {
 	h := newMT(t)
-	require.NoError(t, checker.Validate(&pbmsg.GetActiveUserReq{}))
-	require.NoError(t, checker.Validate(&pbmsg.GetActiveGroupReq{}))
-	require.Panics(t, func() { _, _ = h.s.GetActiveUser(h.ctx("imAdmin"), &pbmsg.GetActiveUserReq{}) })
-	require.Panics(t, func() { _, _ = h.s.GetActiveGroup(h.ctx("imAdmin"), &pbmsg.GetActiveGroupReq{}) })
+	_, err := h.s.GetActiveUser(h.ctx("imAdmin"), &pbmsg.GetActiveUserReq{})
+	require.True(t, errs.ErrArgs.Is(err), "%v", err)
+	_, err = h.s.GetActiveGroup(h.ctx("imAdmin"), &pbmsg.GetActiveGroupReq{})
+	require.True(t, errs.ErrArgs.Is(err), "%v", err)
 }
 
 // The RPC interceptor runs these checks before the handler. Handlers rely on them, for example MarkMsgsAsRead reads

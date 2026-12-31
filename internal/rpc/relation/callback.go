@@ -130,6 +130,7 @@ func (s *friendServer) webhookBeforeAddFriendAgree(ctx context.Context, before *
 			CallbackCommand: cbapi.CallbackBeforeAddFriendAgreeCommand,
 			FromUserID:      req.FromUserID,
 			ToUserID:        req.ToUserID,
+			BlackUserID:     req.ToUserID,
 			HandleMsg:       req.HandleMsg,
 			HandleResult:    req.HandleResult,
 		}
@@ -143,6 +144,7 @@ func (s *friendServer) webhookAfterAddFriendAgree(ctx context.Context, after *co
 		CallbackCommand: cbapi.CallbackAfterAddFriendAgreeCommand,
 		FromUserID:      req.FromUserID,
 		ToUserID:        req.ToUserID,
+		BlackUserID:     req.ToUserID,
 		HandleMsg:       req.HandleMsg,
 		HandleResult:    req.HandleResult,
 	}

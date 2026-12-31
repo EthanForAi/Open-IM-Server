@@ -171,22 +171,21 @@ func TestGetUserToken_Rejected(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. The check of the request creates its errors but does not return them, so a token is issued for a platform
-// that does not exist. It is stored under a key without a platform name that the login policy never looks at, so any number of them stay
-// valid, and ForceLogout refuses the platform. Platforms outside 1 to 12 must be rejected with 1001.
-func TestKnownIssue_TokenForUnknownPlatformEscapesPolicyAndLogout(t *testing.T) {
-	for _, platform := range []int32{0, -1, 99} {
+// The login policy and ForceLogout do not reach tokens of a platform that does not exist. The check of the request, which comes with the
+// protocol, creates its errors but does not return them.
+func TestGetUserToken_Platform(t *testing.T) {
+	for _, platform := range []int32{0, -1, 13, 99} {
 		f := newAutDefault(t)
-		require.NoError(t, checker.Validate(&pbauth.GetUserTokenReq{UserID: "alice", PlatformID: platform}))
-		first, second := f.login("alice", platform), f.login("alice", platform)
-		f.login("alice", autIOS)
-		for _, token := range []string{first, second} {
-			_, err := f.parse(token)
-			require.NoError(t, err)
-		}
-		require.Equal(t, errs.ArgsError, autCode(t, checker.Validate(&pbauth.ForceLogoutReq{UserID: "alice", PlatformID: platform})))
+		_, err := f.srv.GetUserToken(autAs("imAdmin"), &pbauth.GetUserTokenReq{UserID: "alice", PlatformID: platform})
+		require.Equal(t, errs.ArgsError, autCode(t, err), platform)
+		require.Empty(t, f.tokens.hashes, platform)
 	}
-	require.NoError(t, checker.Validate(&pbauth.GetUserTokenReq{}), "the same mistake lets an empty user ID through")
+	for platform := range constant.PlatformID2Name {
+		if platform != constant.AdminPlatformID {
+			_, err := newAutDefault(t).srv.GetUserToken(autAs("imAdmin"), &pbauth.GetUserTokenReq{UserID: "alice", PlatformID: int32(platform)})
+			require.NoError(t, err, platform)
+		}
+	}
 }
 
 func TestParseToken_Rejected(t *testing.T) {
@@ -486,14 +485,16 @@ func TestKnownIssue_LoginLimitKicksRandomTokenInsteadOfOldest(t *testing.T) {
 	t.Fatal("the oldest token was kicked every time, the issue seems to be fixed")
 }
 
-// KNOWN ISSUE, current behavior. With maxNumOneEnd 0, or without the setting, the second login of a user on the same platform reads past
-// the end of a list and panics. The value must be rejected at startup or mean "no limit".
-func TestKnownIssue_LoginLimitZeroPanicsOnSecondLogin(t *testing.T) {
+// maxNumOneEnd is also 0 when the setting is missing.
+func TestMultiLoginPolicy_LimitZeroMeansNoLimit(t *testing.T) {
 	f := newAutFixture(t, constant.DefalutNotKick, 0)
-	f.login("alice", autIOS)
-	require.Panics(t, func() {
-		_, _ = f.srv.GetUserToken(autAs("imAdmin"), &pbauth.GetUserTokenReq{UserID: "alice", PlatformID: autIOS})
-	})
+	var tokens []string
+	for range 3 {
+		tokens = append(tokens, f.login("alice", autIOS))
+	}
+	for _, token := range tokens {
+		require.Equal(t, constant.NormalToken, f.state("alice", autIOS, token))
+	}
 }
 
 func TestMultiLoginPolicy_Unknown(t *testing.T) {

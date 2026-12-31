@@ -207,36 +207,53 @@ func TestModifyMessageByUserMessageReceiveOpt_ReadReceiptIsNotRefused(t *testing
 	require.True(t, send)
 }
 
-// KNOWN ISSUE, current behavior. The global "receive but do not notify" option returns early, so the option of the
-// conversation is not read. The receiver refuses messages of this chat, and the message should be refused.
-func TestKnownIssue_GlobalMuteOverridesConversationRefusal(t *testing.T) {
+func TestSendMsg_ConversationRefusalAlsoAppliesWhenGloballyMuted(t *testing.T) {
 	h := newMT(t)
+	h.world.globalOpt["bob"] = constant.ReceiveNotNotifyMessage
 	h.world.convs["bob"][mtSingle].RecvMsgOpt = constant.NotReceiveMessage
 	_, err := h.s.SendMsg(h.ctx("alice"), singleReq("alice", "bob"))
-	require.Error(t, err, "refused without the global option")
+	require.True(t, errs.ErrArgs.Is(err), "%v", err)
+	require.Empty(t, h.store.queuedMsgs())
 
-	h.world.globalOpt["bob"] = constant.ReceiveNotNotifyMessage
+	h.world.convs["bob"][mtSingle].RecvMsgOpt = constant.ReceiveMessage
 	_, err = h.s.SendMsg(h.ctx("alice"), singleReq("alice", "bob"))
 	require.NoError(t, err)
-	require.Len(t, h.store.queuedMsgs(), 1)
-}
-
-// KNOWN ISSUE, current behavior. The sender controls the options. With isNotNotification=false a normal text counts as
-// a notification: the receive option of the peer is skipped and the message goes to the notification conversation.
-// The gateway only looks at the content and session type. The option should be ignored or refused for such messages.
-func TestKnownIssue_NotificationOptionBypassesReceiverRefusal(t *testing.T) {
-	h := newMT(t)
-	h.world.globalOpt["bob"] = constant.NotReceiveMessage
-	_, err := h.s.SendMsg(h.ctx("alice"), singleReq("alice", "bob"))
-	require.Error(t, err, "refused without the option")
-
-	req := singleReq("alice", "bob")
-	req.MsgData.Options = map[string]bool{constant.IsNotNotification: false}
-	_, err = h.s.SendMsg(h.ctx("alice"), req)
+	delete(h.world.convs["bob"], mtSingle) // the first message
+	_, err = h.s.SendMsg(h.ctx("alice"), singleReq("alice", "bob"))
 	require.NoError(t, err)
 	queued := h.store.queuedMsgs()
-	require.Len(t, queued, 1)
-	require.Equal(t, "n_alice_bob", msgprocessor.GetConversationIDByMsg(queued[0].msg))
+	require.Len(t, queued, 2)
+	for _, q := range queued {
+		require.False(t, msgprocessor.Options(q.msg.Options).IsOfflinePush(), "still muted")
+	}
+}
+
+// The sender controls the options, but only notifications may go to the notification conversation.
+func TestSendMsg_NotificationOptionOfOrdinaryMessageIsIgnored(t *testing.T) {
+	asNotification := func(req *pbmsg.SendMsgReq) *pbmsg.SendMsgReq {
+		req.MsgData.Options = map[string]bool{constant.IsNotNotification: false}
+		return req
+	}
+	h := newMT(t)
+	h.world.globalOpt["bob"] = constant.NotReceiveMessage
+	_, err := h.s.SendMsg(h.ctx("alice"), asNotification(singleReq("alice", "bob")))
+	require.True(t, errs.ErrArgs.Is(err), "%v", err)
+	require.Empty(t, h.store.queuedMsgs())
+
+	h.world.globalOpt["bob"] = constant.ReceiveMessage
+	for id, req := range map[string]*pbmsg.SendMsgReq{mtSingle: singleReq("alice", "bob"), mtGroup: groupReq("alice")} {
+		_, err = h.s.SendMsg(h.ctx("alice"), asNotification(req))
+		require.NoError(t, err)
+		queued := h.store.queuedMsgs()
+		require.Equal(t, id, msgprocessor.GetConversationIDByMsg(queued[len(queued)-1].msg))
+	}
+
+	req := asNotification(singleReq("alice", "bob"))
+	req.MsgData.ContentType = constant.BusinessNotification
+	_, err = h.s.SendMsg(h.ctx("imAdmin"), req)
+	require.NoError(t, err)
+	queued := h.store.queuedMsgs()
+	require.Equal(t, "n_alice_bob", msgprocessor.GetConversationIDByMsg(queued[len(queued)-1].msg))
 }
 
 func TestEncapsulateMsgData_SwitchesByContentType(t *testing.T) {
@@ -291,18 +308,18 @@ func TestGetMsgID_IsUnique(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. Switching an option off in a nil map is lost, and an empty map is nil after it went
-// over the wire. So "typing" sent without options is stored, counted as unread and pushed offline. It should never be.
-func TestKnownIssue_TypingWithoutOptionsIsStored(t *testing.T) {
+// An empty map is nil after it went over the wire.
+func TestSendMsg_TypingWithoutOptionsIsNotStored(t *testing.T) {
 	h := newMT(t)
 	req := singleReq("alice", "bob")
 	req.MsgData.ContentType = constant.Typing
 	_, err := h.s.SendMsg(h.ctx("alice"), req)
 	require.NoError(t, err)
 	opts := msgprocessor.Options(h.store.queuedMsgs()[0].msg.Options)
-	require.True(t, opts.IsHistory())
-	require.True(t, opts.IsUnreadCount())
-	require.True(t, opts.IsOfflinePush())
+	require.False(t, opts.IsHistory())
+	require.False(t, opts.IsPersistent())
+	require.False(t, opts.IsUnreadCount())
+	require.False(t, opts.IsOfflinePush())
 }
 
 func TestSendSimpleMsg(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"math/rand"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -162,6 +163,10 @@ func (s *userServer) UpdateUserInfo(ctx context.Context, req *pbuser.UpdateUserI
 	if err != nil {
 		return nil, err
 	}
+	if err := checkGlobalRecvMsgOpt(req.UserInfo.GlobalRecvMsgOpt); err != nil {
+		return nil, err
+	}
+	req.UserInfo.AppMangerLevel = 0 // users call this for themselves and must not change their level
 
 	if err := s.webhookBeforeUpdateUserInfo(ctx, &s.config.WebhooksConfig.BeforeUpdateUserInfo, req); err != nil {
 		return nil, err
@@ -177,8 +182,10 @@ func (s *userServer) UpdateUserInfo(ctx context.Context, req *pbuser.UpdateUserI
 	s.friendNotificationSender.UserInfoUpdatedNotification(ctx, req.UserInfo.UserID)
 
 	s.webhookAfterUpdateUserInfo(ctx, &s.config.WebhooksConfig.AfterUpdateUserInfo, req)
-	if err = s.NotificationUserInfoUpdate(ctx, req.UserInfo.UserID, oldUser); err != nil {
-		return nil, err
+	if req.UserInfo.Nickname != "" || req.UserInfo.FaceURL != "" {
+		if err = s.NotificationUserInfoUpdate(ctx, req.UserInfo.UserID, oldUser); err != nil {
+			return nil, err
+		}
 	}
 	return resp, nil
 }
@@ -187,6 +194,9 @@ func (s *userServer) UpdateUserInfoEx(ctx context.Context, req *pbuser.UpdateUse
 	resp = &pbuser.UpdateUserInfoExResp{}
 	err = authverify.CheckAccess(ctx, req.UserInfo.UserID)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkGlobalRecvMsgOpt(req.UserInfo.GlobalRecvMsgOpt.GetValue()); err != nil {
 		return nil, err
 	}
 
@@ -220,12 +230,24 @@ func (s *userServer) UpdateUserInfoEx(ctx context.Context, req *pbuser.UpdateUse
 	//}
 
 	s.webhookAfterUpdateUserInfoEx(ctx, &s.config.WebhooksConfig.AfterUpdateUserInfoEx, req)
-	if err := s.NotificationUserInfoUpdate(ctx, req.UserInfo.UserID, oldUser); err != nil {
-		return nil, err
+	if req.UserInfo.Nickname != nil || req.UserInfo.FaceURL != nil {
+		if err := s.NotificationUserInfoUpdate(ctx, req.UserInfo.UserID, oldUser); err != nil {
+			return nil, err
+		}
 	}
 
 	return resp, nil
 }
+
+func checkGlobalRecvMsgOpt(opt int32) error {
+	switch opt {
+	case constant.ReceiveMessage, constant.NotReceiveMessage, constant.ReceiveNotNotifyMessage:
+		return nil
+	default:
+		return errs.ErrArgs.WrapMsg("globalRecvMsgOpt is invalid", "globalRecvMsgOpt", opt)
+	}
+}
+
 func (s *userServer) SetGlobalRecvMessageOpt(ctx context.Context, req *pbuser.SetGlobalRecvMessageOptReq) (resp *pbuser.SetGlobalRecvMessageOptResp, err error) {
 	if err := authverify.CheckAccess(ctx, req.UserID); err != nil {
 		return nil, err
@@ -292,6 +314,31 @@ func (s *userServer) GetPaginationUsers(ctx context.Context, req *pbuser.GetPagi
 
 }
 
+// checkRegisterUsers returns an error unless all IDs are valid, named once and not in use.
+func (s *userServer) checkRegisterUsers(ctx context.Context, users []*sdkws.UserInfo) error {
+	if datautil.DuplicateAny(users, (*sdkws.UserInfo).GetUserID) {
+		return errs.ErrArgs.WrapMsg("userID repeated")
+	}
+	userIDs := make([]string, 0, len(users))
+	for _, user := range users {
+		if user.GetUserID() == "" {
+			return errs.ErrArgs.WrapMsg("userID is empty")
+		}
+		if strings.Contains(user.UserID, ":") {
+			return errs.ErrArgs.WrapMsg("userID contains ':' is invalid userID")
+		}
+		userIDs = append(userIDs, user.UserID)
+	}
+	exist, err := s.db.IsExist(ctx, userIDs)
+	if err != nil {
+		return err
+	}
+	if exist {
+		return servererrs.ErrRegisteredAlready.WrapMsg("userID registered already")
+	}
+	return nil
+}
+
 func (s *userServer) UserRegister(ctx context.Context, req *pbuser.UserRegisterReq) (resp *pbuser.UserRegisterResp, err error) {
 	resp = &pbuser.UserRegisterResp{}
 	if len(req.Users) == 0 {
@@ -304,28 +351,17 @@ func (s *userServer) UserRegister(ctx context.Context, req *pbuser.UserRegisterR
 	if err = authverify.CheckAdmin(ctx); err != nil {
 		return nil, err
 	}
-	if datautil.DuplicateAny(req.Users, func(e *sdkws.UserInfo) string { return e.UserID }) {
-		return nil, errs.ErrArgs.WrapMsg("userID repeated")
-	}
-	userIDs := make([]string, 0)
-	for _, user := range req.Users {
-		if user.UserID == "" {
-			return nil, errs.ErrArgs.WrapMsg("userID is empty")
-		}
-		if strings.Contains(user.UserID, ":") {
-			return nil, errs.ErrArgs.WrapMsg("userID contains ':' is invalid userID")
-		}
-		userIDs = append(userIDs, user.UserID)
-	}
-	exist, err := s.db.IsExist(ctx, userIDs)
-	if err != nil {
+	if err := s.checkRegisterUsers(ctx, req.Users); err != nil {
 		return nil, err
 	}
-	if exist {
-		return nil, servererrs.ErrRegisteredAlready.WrapMsg("userID registered already")
-	}
+	checked := req.Users
 	if err := s.webhookBeforeUserRegister(ctx, &s.config.WebhooksConfig.BeforeUserRegister, req); err != nil {
 		return nil, err
+	}
+	if !slices.Equal(checked, req.Users) { // replaced by the webhook
+		if err := s.checkRegisterUsers(ctx, req.Users); err != nil {
+			return nil, err
+		}
 	}
 	now := time.Now()
 	users := make([]*tablerelation.User, 0, len(req.Users))
@@ -383,7 +419,7 @@ func (s *userServer) ProcessUserCommandAdd(ctx context.Context, req *pbuser.Proc
 	}
 	var ex string
 	if req.Ex != nil {
-		value = req.Ex.Value
+		ex = req.Ex.Value
 	}
 	// Assuming you have a method in s.storage to add a user command
 	err = s.db.AddUserCommand(ctx, req.UserID, req.Type, req.Uuid, value, ex)
@@ -519,6 +555,9 @@ func (s *userServer) AddNotificationAccount(ctx context.Context, req *pbuser.Add
 			if err == nil {
 				continue
 			}
+			if !errs.ErrRecordNotFound.Is(err) {
+				return nil, err
+			}
 			req.UserID = userId
 			break
 		}
@@ -529,6 +568,9 @@ func (s *userServer) AddNotificationAccount(ctx context.Context, req *pbuser.Add
 		_, err := s.db.FindWithError(ctx, []string{req.UserID})
 		if err == nil {
 			return nil, errs.ErrArgs.WrapMsg("userID is used")
+		}
+		if !errs.ErrRecordNotFound.Is(err) {
+			return nil, err
 		}
 	}
 
@@ -687,13 +729,12 @@ func (s *userServer) userModelToResp(users []*tablerelation.User, pagination pag
 	return &pbuser.SearchNotificationAccountResp{Total: total, NotificationAccounts: notificationAccounts}
 }
 
+// NotificationUserInfoUpdate tells friends and groups about the nickname and the picture. Call it also when they did not
+// change: the request may be the retry of one which stored them, but could not tell everybody.
 func (s *userServer) NotificationUserInfoUpdate(ctx context.Context, userID string, oldUser *tablerelation.User) error {
 	user, err := s.db.GetUserByID(ctx, userID)
 	if err != nil {
 		return err
-	}
-	if user.Nickname == oldUser.Nickname && user.FaceURL == oldUser.FaceURL {
-		return nil
 	}
 	oldUserInfo := convert.UserDB2Pb(oldUser)
 	newUserInfo := convert.UserDB2Pb(user)

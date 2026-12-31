@@ -53,7 +53,8 @@ func (m *msgServer) RevokeMsg(ctx context.Context, req *msg.RevokeMsgReq) (*msg.
 	if err != nil {
 		return nil, err
 	}
-	if len(msgs) == 0 || msgs[0] == nil {
+	// a message which was deleted for everyone comes back as an empty placeholder
+	if len(msgs) == 0 || msgs[0] == nil || (msgs[0].Status == constant.MsgStatusHasDeleted && msgs[0].SendID == "") {
 		return nil, errs.ErrRecordNotFound.WrapMsg("msg not found")
 	}
 	if msgs[0].ContentType == constant.MsgRevokeNotification {
@@ -121,13 +122,14 @@ func (m *msgServer) RevokeMsg(ctx context.Context, req *msg.RevokeMsgReq) (*msg.
 		ConversationID: req.ConversationID,
 		IsAdminRevoke:  flag,
 	}
-	var recvID string
-	if msgs[0].SessionType == constant.ReadGroupChatType {
+	sendID, recvID := req.UserID, msgs[0].RecvID
+	switch msgs[0].SessionType {
+	case constant.ReadGroupChatType:
 		recvID = msgs[0].GroupID
-	} else {
-		recvID = msgs[0].RecvID
+	case constant.SingleChatType:
+		sendID = msgs[0].SendID // an administrator is not part of the chat, both users have to be told
 	}
-	m.notificationSender.NotificationWithSessionType(ctx, req.UserID, recvID, constant.MsgRevokeNotification, msgs[0].SessionType, &tips)
+	m.notificationSender.NotificationWithSessionType(ctx, sendID, recvID, constant.MsgRevokeNotification, msgs[0].SessionType, &tips)
 	m.webhookAfterRevokeMsg(ctx, &m.config.WebhooksConfig.AfterRevokeMsg, req)
 	return &msg.RevokeMsgResp{}, nil
 }

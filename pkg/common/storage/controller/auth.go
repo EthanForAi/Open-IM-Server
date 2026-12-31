@@ -166,7 +166,7 @@ func (a *authDatabase) checkToken(ctx context.Context, tokens map[int]map[string
 				l++
 			}
 			limit := a.multiLogin.MaxNumOneEnd
-			if l > limit {
+			if limit > 0 && l > limit { // 0 means no limit
 				kickToken[plt] = ts[:l-limit]
 			}
 		}

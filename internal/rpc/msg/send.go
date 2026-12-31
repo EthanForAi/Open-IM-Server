@@ -54,10 +54,9 @@ func (m *msgServer) SendMsg(ctx context.Context, req *pbmsg.SendMsgReq) (*pbmsg.
 
 func (m *msgServer) sendMsg(ctx context.Context, req *pbmsg.SendMsgReq, before **sdkws.MsgData) (*pbmsg.SendMsgResp, error) {
 	m.encapsulateMsgData(req.MsgData)
-	if req.MsgData.ContentType == constant.Stream {
-		if err := m.createStreamMsgHandler(ctx, req.MsgData); err != nil {
-			return nil, err
-		}
+	if !authverify.IsAdmin(ctx) && !isNotificationContentType(req.MsgData.ContentType) {
+		// the sender must not pass an ordinary message off as a notification, those skip the receive options
+		delete(req.MsgData.Options, constant.IsNotNotification)
 	}
 	switch req.MsgData.SessionType {
 	case constant.SingleChatType:
@@ -81,6 +80,9 @@ func (m *msgServer) sendMsgGroupChat(ctx context.Context, req *pbmsg.SendMsgReq,
 		return nil, err
 	}
 	if err := m.webhookBeforeMsgModify(ctx, &m.config.WebhooksConfig.BeforeMsgModify, req, before); err != nil {
+		return nil, err
+	}
+	if err := m.createStreamMsgHandler(ctx, req.MsgData); err != nil {
 		return nil, err
 	}
 	err = m.MsgDatabase.MsgToMQ(ctx, conversationutil.GenConversationUniqueKeyForGroup(req.MsgData.GroupID), req.MsgData)
@@ -164,6 +166,9 @@ func (m *msgServer) setConversationAtInfo(nctx context.Context, msg *sdkws.MsgDa
 }
 
 func (m *msgServer) sendMsgNotification(ctx context.Context, req *pbmsg.SendMsgReq, before **sdkws.MsgData) (resp *pbmsg.SendMsgResp, err error) {
+	if err := m.createStreamMsgHandler(ctx, req.MsgData); err != nil {
+		return nil, err
+	}
 	if err := m.MsgDatabase.MsgToMQ(ctx, conversationutil.GenConversationUniqueKeyForSingle(req.MsgData.SendID, req.MsgData.RecvID), req.MsgData); err != nil {
 		return nil, err
 	}
@@ -192,6 +197,9 @@ func (m *msgServer) sendMsgSingleChat(ctx context.Context, req *pbmsg.SendMsgReq
 		return nil, errs.ErrArgs.WrapMsg("message is not sent")
 	} else {
 		if err := m.webhookBeforeMsgModify(ctx, &m.config.WebhooksConfig.BeforeMsgModify, req, before); err != nil {
+			return nil, err
+		}
+		if err := m.createStreamMsgHandler(ctx, req.MsgData); err != nil {
 			return nil, err
 		}
 		if err := m.MsgDatabase.MsgToMQ(ctx, conversationutil.GenConversationUniqueKeyForSingle(req.MsgData.SendID, req.MsgData.RecvID), req.MsgData); err != nil {

@@ -17,9 +17,11 @@ package msg
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/openimsdk/open-im-server/v3/pkg/authverify"
 	cbapi "github.com/openimsdk/open-im-server/v3/pkg/callbackstruct"
+	"github.com/openimsdk/open-im-server/v3/pkg/util/conversationutil"
 	"github.com/openimsdk/protocol/constant"
 	"github.com/openimsdk/protocol/msg"
 	"github.com/openimsdk/protocol/sdkws"
@@ -41,7 +43,11 @@ func (m *msgServer) GetConversationsHasReadAndMaxSeq(ctx context.Context, req *m
 			return nil, err
 		}
 	} else {
-		conversationIDs = req.ConversationIDs
+		var err error
+		conversationIDs, err = m.filterOwnConversationIDs(ctx, req.UserID, req.ConversationIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	hasReadSeqs, err := m.MsgDatabase.GetHasReadSeqs(ctx, req.UserID, conversationIDs)
@@ -85,6 +91,35 @@ func (m *msgServer) GetConversationsHasReadAndMaxSeq(ctx context.Context, req *m
 	return resp, nil
 }
 
+// filterOwnConversationIDs leaves out conversations which userID does not have. Notification conversations have no
+// record, they belong to the users of the conversation they were made for.
+func (m *msgServer) filterOwnConversationIDs(ctx context.Context, userID string, conversationIDs []string) ([]string, error) {
+	if authverify.IsAdmin(ctx) {
+		return conversationIDs, nil
+	}
+	conversations, err := m.ConversationLocalCache.GetConversations(ctx, userID, conversationIDs)
+	if err != nil {
+		return nil, err
+	}
+	own := map[string]struct{}{conversationutil.GetSelfNotificationConversationID(userID): {}}
+	for _, conversation := range conversations {
+		own[conversation.ConversationID] = struct{}{}
+	}
+	if slices.ContainsFunc(conversationIDs, conversationutil.IsNotificationConversationID) {
+		ids, err := m.ConversationLocalCache.GetConversationIDs(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			own[conversationutil.GetNotificationConversationIDByConversationID(id)] = struct{}{}
+		}
+	}
+	return datautil.Filter(conversationIDs, func(id string) (string, bool) {
+		_, ok := own[id]
+		return id, ok
+	}), nil
+}
+
 func (m *msgServer) SetConversationHasReadSeq(ctx context.Context, req *msg.SetConversationHasReadSeqReq) (*msg.SetConversationHasReadSeqResp, error) {
 	if err := authverify.CheckAccess(ctx, req.UserID); err != nil {
 		return nil, err
@@ -111,7 +146,7 @@ func (m *msgServer) MarkMsgsAsRead(ctx context.Context, req *msg.MarkMsgsAsReadR
 	if err != nil {
 		return nil, err
 	}
-	hasReadSeq := req.Seqs[len(req.Seqs)-1]
+	hasReadSeq := slices.Max(req.Seqs)
 	if hasReadSeq > maxSeq {
 		return nil, errs.ErrArgs.WrapMsg("hasReadSeq must not be bigger than maxSeq")
 	}

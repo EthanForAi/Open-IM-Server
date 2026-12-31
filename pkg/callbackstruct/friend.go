@@ -81,7 +81,8 @@ type CallbackBeforeAddBlackResp struct {
 type CallbackBeforeAddFriendAgreeReq struct {
 	CallbackCommand `json:"callbackCommand"`
 	FromUserID      string `json:"fromUserID" `
-	ToUserID        string `json:"blackUserID"`
+	ToUserID        string `json:"toUserID"`
+	BlackUserID     string `json:"blackUserID"` // same as toUserID, kept for services which read the old name
 	HandleResult    int32  `json:"HandleResult"`
 	HandleMsg       string `json:"HandleMsg"`
 }
@@ -93,7 +94,8 @@ type CallbackBeforeAddFriendAgreeResp struct {
 type CallbackAfterAddFriendAgreeReq struct {
 	CallbackCommand `json:"callbackCommand"`
 	FromUserID      string `json:"fromUserID" `
-	ToUserID        string `json:"blackUserID"`
+	ToUserID        string `json:"toUserID"`
+	BlackUserID     string `json:"blackUserID"` // same as toUserID, kept for services which read the old name
 	HandleResult    int32  `json:"HandleResult"`
 	HandleMsg       string `json:"HandleMsg"`
 }

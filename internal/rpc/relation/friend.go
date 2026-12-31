@@ -16,6 +16,7 @@ package relation
 
 import (
 	"context"
+	"slices"
 
 	"github.com/openimsdk/open-im-server/v3/pkg/dbbuild"
 	"github.com/openimsdk/open-im-server/v3/pkg/notification/common_user"
@@ -38,6 +39,7 @@ import (
 	"github.com/openimsdk/protocol/sdkws"
 	"github.com/openimsdk/tools/discovery"
 	"github.com/openimsdk/tools/errs"
+	"github.com/openimsdk/tools/mcontext"
 	"github.com/openimsdk/tools/utils/datautil"
 	"google.golang.org/grpc"
 )
@@ -164,24 +166,47 @@ func (s *friendServer) ApplyToAddFriend(ctx context.Context, req *relation.Apply
 	return resp, nil
 }
 
+// checkImportFriends returns an error unless all friends exist, are named once and are not the owner.
+func (s *friendServer) checkImportFriends(ctx context.Context, ownerUserID string, friendUserIDs []string) error {
+	if datautil.Contain(ownerUserID, friendUserIDs...) {
+		return servererrs.ErrCanNotAddYourself.WrapMsg("can not add yourself")
+	}
+	if datautil.Duplicate(friendUserIDs) {
+		return errs.ErrArgs.WrapMsg("friend userID repeated")
+	}
+	return s.userClient.CheckUser(ctx, append([]string{ownerUserID}, friendUserIDs...))
+}
+
+// checkFriends returns ErrRecordNotFound unless all users are friends of the owner.
+func (s *friendServer) checkFriends(ctx context.Context, ownerUserID string, friendUserIDs []string) error {
+	friends, err := s.db.FindFriendsWithError(ctx, ownerUserID, friendUserIDs)
+	if err != nil {
+		return err
+	}
+	if len(friends) != len(friendUserIDs) {
+		return errs.ErrRecordNotFound.WrapMsg("not a friend", "ownerUserID", ownerUserID, "friendUserIDs", friendUserIDs)
+	}
+	return nil
+}
+
 // ok.
 func (s *friendServer) ImportFriends(ctx context.Context, req *relation.ImportFriendReq) (resp *relation.ImportFriendResp, err error) {
 	if err := authverify.CheckAdmin(ctx); err != nil {
 		return nil, err
 	}
 
-	if err := s.userClient.CheckUser(ctx, append([]string{req.OwnerUserID}, req.FriendUserIDs...)); err != nil {
+	if err := s.checkImportFriends(ctx, req.OwnerUserID, req.FriendUserIDs); err != nil {
 		return nil, err
-	}
-	if datautil.Contain(req.OwnerUserID, req.FriendUserIDs...) {
-		return nil, servererrs.ErrCanNotAddYourself.WrapMsg("can not add yourself")
-	}
-	if datautil.Duplicate(req.FriendUserIDs) {
-		return nil, errs.ErrArgs.WrapMsg("friend userID repeated")
 	}
 
+	checked := req.FriendUserIDs
 	if err := s.webhookBeforeImportFriends(ctx, &s.config.WebhooksConfig.BeforeImportFriends, req); err != nil && err != servererrs.ErrCallbackContinue {
 		return nil, err
+	}
+	if !slices.Equal(checked, req.FriendUserIDs) { // replaced by the webhook
+		if err := s.checkImportFriends(ctx, req.OwnerUserID, req.FriendUserIDs); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := s.db.BecomeFriends(ctx, req.OwnerUserID, req.FriendUserIDs, constant.BecomeFriendByImport); err != nil {
@@ -207,10 +232,11 @@ func (s *friendServer) RespondFriendApply(ctx context.Context, req *relation.Res
 	}
 
 	friendRequest := model.FriendRequest{
-		FromUserID:   req.FromUserID,
-		ToUserID:     req.ToUserID,
-		HandleMsg:    req.HandleMsg,
-		HandleResult: req.HandleResult,
+		FromUserID:    req.FromUserID,
+		ToUserID:      req.ToUserID,
+		HandleMsg:     req.HandleMsg,
+		HandleResult:  req.HandleResult,
+		HandlerUserID: mcontext.GetOpUserID(ctx),
 	}
 	if req.HandleResult == constant.FriendResponseAgree {
 		if err := s.webhookBeforeAddFriendAgree(ctx, &s.config.WebhooksConfig.BeforeAddFriendAgree, req); err != nil && err != servererrs.ErrCallbackContinue {
@@ -241,8 +267,7 @@ func (s *friendServer) DeleteFriend(ctx context.Context, req *relation.DeleteFri
 		return nil, err
 	}
 
-	_, err = s.db.FindFriendsWithError(ctx, req.OwnerUserID, []string{req.FriendUserID})
-	if err != nil {
+	if err := s.checkFriends(ctx, req.OwnerUserID, []string{req.FriendUserID}); err != nil {
 		return nil, err
 	}
 
@@ -258,16 +283,15 @@ func (s *friendServer) DeleteFriend(ctx context.Context, req *relation.DeleteFri
 
 // ok.
 func (s *friendServer) SetFriendRemark(ctx context.Context, req *relation.SetFriendRemarkReq) (resp *relation.SetFriendRemarkResp, err error) {
-	if err = s.webhookBeforeSetFriendRemark(ctx, &s.config.WebhooksConfig.BeforeSetFriendRemark, req); err != nil && err != servererrs.ErrCallbackContinue {
-		return nil, err
-	}
-
 	if err := authverify.CheckAccess(ctx, req.OwnerUserID); err != nil {
 		return nil, err
 	}
 
-	_, err = s.db.FindFriendsWithError(ctx, req.OwnerUserID, []string{req.FriendUserID})
-	if err != nil {
+	if err = s.webhookBeforeSetFriendRemark(ctx, &s.config.WebhooksConfig.BeforeSetFriendRemark, req); err != nil && err != servererrs.ErrCallbackContinue {
+		return nil, err
+	}
+
+	if err := s.checkFriends(ctx, req.OwnerUserID, []string{req.FriendUserID}); err != nil {
 		return nil, err
 	}
 
@@ -526,8 +550,7 @@ func (s *friendServer) UpdateFriends(ctx context.Context, req *relation.UpdateFr
 		return nil, err
 	}
 
-	_, err := s.db.FindFriendsWithError(ctx, req.OwnerUserID, req.FriendUserIDs)
-	if err != nil {
+	if err := s.checkFriends(ctx, req.OwnerUserID, req.FriendUserIDs); err != nil {
 		return nil, err
 	}
 
@@ -542,7 +565,7 @@ func (s *friendServer) UpdateFriends(ctx context.Context, req *relation.UpdateFr
 	if req.Ex != nil {
 		val["ex"] = req.Ex.Value
 	}
-	if err = s.db.UpdateFriends(ctx, req.OwnerUserID, req.FriendUserIDs, val); err != nil {
+	if err := s.db.UpdateFriends(ctx, req.OwnerUserID, req.FriendUserIDs, val); err != nil {
 		return nil, err
 	}
 

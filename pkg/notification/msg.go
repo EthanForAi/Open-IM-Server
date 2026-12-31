@@ -105,8 +105,11 @@ func newSessionTypeConf() map[int32]int32 {
 		constant.GroupInfoSetAnnouncementNotification:     constant.ReadGroupChatType,
 		constant.GroupInfoSetNameNotification:             constant.ReadGroupChatType,
 		// user
-		constant.UserInfoUpdatedNotification:  constant.SingleChatType,
-		constant.UserStatusChangeNotification: constant.SingleChatType,
+		constant.UserInfoUpdatedNotification:   constant.SingleChatType,
+		constant.UserStatusChangeNotification:  constant.SingleChatType,
+		constant.UserCommandAddNotification:    constant.SingleChatType,
+		constant.UserCommandUpdateNotification: constant.SingleChatType,
+		constant.UserCommandDeleteNotification: constant.SingleChatType,
 		// friend
 		constant.FriendApplicationNotification:         constant.SingleChatType,
 		constant.FriendApplicationApprovedNotification: constant.SingleChatType,
@@ -122,6 +125,7 @@ func newSessionTypeConf() map[int32]int32 {
 		constant.ConversationChangeNotification:      constant.SingleChatType,
 		constant.ConversationUnreadNotification:      constant.SingleChatType,
 		constant.ConversationPrivateChatNotification: constant.SingleChatType,
+		constant.ConversationDeleteNotification:      constant.SingleChatType,
 		// delete
 		constant.DeleteMsgsNotification: constant.SingleChatType,
 	}

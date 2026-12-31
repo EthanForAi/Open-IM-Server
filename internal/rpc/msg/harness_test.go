@@ -93,6 +93,7 @@ func newMT(t *testing.T) *mtHarness {
 		GroupLocalCache:        rpccache.NewGroupLocalCache(&rpcli.GroupClient{GroupClient: mtGroupRPC{w: h.world}}, noCache, nil),
 		ConversationLocalCache: rpccache.NewConversationLocalCache(conv, noCache, nil),
 		conversationClient:     conv,
+		groupClient:            &rpcli.GroupClient{GroupClient: mtGroupRPC{w: h.world}},
 		config:                 &Config{},
 		adminUserIDs:           []string{"imAdmin"},
 		lock:                   h.lock,
@@ -832,6 +833,22 @@ func (f mtGroupRPC) GetGroupInfoCache(_ context.Context, in *pbgroup.GetGroupInf
 	g = proto.Clone(g).(*sdkws.GroupInfo)
 	g.OwnerUserID, g.MemberCount = "", 0 // the group service leaves them empty here
 	return &pbgroup.GetGroupInfoCacheResp{GroupInfo: g}, nil
+}
+
+// GetGroupsInfo leaves out groups which do not exist.
+func (f mtGroupRPC) GetGroupsInfo(_ context.Context, in *pbgroup.GetGroupsInfoReq, _ ...grpc.CallOption) (*pbgroup.GetGroupsInfoResp, error) {
+	if err := f.w.check("GetGroupsInfo"); err != nil {
+		return nil, err
+	}
+	resp := &pbgroup.GetGroupsInfoResp{}
+	for _, id := range in.GroupIDs {
+		if g := f.w.groups[id]; g != nil {
+			g = proto.Clone(g).(*sdkws.GroupInfo)
+			g.MemberCount = uint32(len(f.w.members[id]))
+			resp.GroupInfos = append(resp.GroupInfos, g)
+		}
+	}
+	return resp, nil
 }
 
 func (f mtGroupRPC) GetGroupMemberUserIDs(ctx context.Context, in *pbgroup.GetGroupMemberUserIDsReq, _ ...grpc.CallOption) (*pbgroup.GetGroupMemberUserIDsResp, error) {

@@ -134,6 +134,10 @@ func (s *authServer) GetUserToken(ctx context.Context, req *pbauth.GetUserTokenR
 	if req.PlatformID == constant.AdminPlatformID {
 		return nil, errs.ErrNoPermission.WrapMsg("platformID invalid. platformID must not be adminPlatformID")
 	}
+	// neither the login policy nor a forced logout reaches tokens of an unknown platform
+	if constant.PlatformIDToName(int(req.PlatformID)) == "" {
+		return nil, errs.ErrArgs.WrapMsg("platformID is invalid", "platformID", req.PlatformID)
+	}
 
 	resp := pbauth.GetUserTokenResp{}
 

@@ -104,15 +104,17 @@ func TestDeleteMsgs_Failures(t *testing.T) {
 	require.Empty(t, h.notifications(constant.DeleteMsgsNotification))
 }
 
-// KNOWN ISSUE, current behavior. The conversation is loaded after the messages were deleted. If the user has no
-// conversation record, the messages are gone for good, but the request fails and nobody is told. The record should
-// be loaded first.
-func TestKnownIssue_DeleteForEveryoneWithoutConversationIsHalfDone(t *testing.T) {
+// Without the conversation nobody could be told, so nothing may be deleted.
+func TestDeleteMsgs_ForEveryoneWithoutConversationDeletesNothing(t *testing.T) {
 	h := newReadMT(t)
 	delete(h.world.convs["bob"], mtSingle)
-	_, err := h.s.DeleteMsgs(h.ctx("bob"), &pbmsg.DeleteMsgsReq{UserID: "bob", ConversationID: mtSingle, Seqs: []int64{1}, DeleteSyncOpt: &pbmsg.DeleteSyncOpt{IsSyncOther: true}})
+	req := &pbmsg.DeleteMsgsReq{UserID: "bob", ConversationID: mtSingle, Seqs: []int64{1}, DeleteSyncOpt: &pbmsg.DeleteSyncOpt{IsSyncOther: true}}
+	_, err := h.s.DeleteMsgs(h.ctx("bob"), req)
+	require.True(t, errs.ErrNoPermission.Is(err), "%v", err)
+	_, err = h.s.DeleteMsgs(h.ctx("imAdmin"), req)
 	require.True(t, errs.ErrRecordNotFound.Is(err), "%v", err)
-	require.Nil(t, h.stored(mtSingle, 1).Msg)
+	require.Empty(t, h.store.written())
+	require.NotNil(t, h.stored(mtSingle, 1).Msg)
 	require.Empty(t, h.notifications(constant.DeleteMsgsNotification))
 }
 

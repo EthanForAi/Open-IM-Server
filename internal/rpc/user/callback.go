@@ -32,6 +32,7 @@ func (s *userServer) webhookBeforeUpdateUserInfo(ctx context.Context, before *co
 			UserID:          req.UserInfo.UserID,
 			FaceURL:         &req.UserInfo.FaceURL,
 			Nickname:        &req.UserInfo.Nickname,
+			Ex:              &req.UserInfo.Ex,
 		}
 		resp := &cbapi.CallbackBeforeUpdateUserInfoResp{}
 		if err := s.webhookClient.SyncPost(ctx, cbReq.GetCallbackCommand(), cbReq, resp, before); err != nil {
@@ -51,6 +52,7 @@ func (s *userServer) webhookAfterUpdateUserInfo(ctx context.Context, after *conf
 		UserID:          req.UserInfo.UserID,
 		FaceURL:         req.UserInfo.FaceURL,
 		Nickname:        req.UserInfo.Nickname,
+		Ex:              req.UserInfo.Ex,
 	}
 	s.webhookClient.AsyncPost(ctx, cbReq.GetCallbackCommand(), cbReq, &cbapi.CallbackAfterUpdateUserInfoResp{}, after)
 }
@@ -62,15 +64,23 @@ func (s *userServer) webhookBeforeUpdateUserInfoEx(ctx context.Context, before *
 			UserID:          req.UserInfo.UserID,
 			FaceURL:         req.UserInfo.FaceURL,
 			Nickname:        req.UserInfo.Nickname,
+			Ex:              req.UserInfo.Ex,
 		}
 		resp := &cbapi.CallbackBeforeUpdateUserInfoExResp{}
 		if err := s.webhookClient.SyncPost(ctx, cbReq.GetCallbackCommand(), cbReq, resp, before); err != nil {
 			return err
 		}
 
-		datautil.NotNilReplace(req.UserInfo.FaceURL, resp.FaceURL)
-		datautil.NotNilReplace(req.UserInfo.Ex, resp.Ex)
-		datautil.NotNilReplace(req.UserInfo.Nickname, resp.Nickname)
+		// the user may not have sent the field which the webhook sets
+		if resp.FaceURL != nil {
+			req.UserInfo.FaceURL = resp.FaceURL
+		}
+		if resp.Ex != nil {
+			req.UserInfo.Ex = resp.Ex
+		}
+		if resp.Nickname != nil {
+			req.UserInfo.Nickname = resp.Nickname
+		}
 		return nil
 	})
 }
@@ -81,6 +91,7 @@ func (s *userServer) webhookAfterUpdateUserInfoEx(ctx context.Context, after *co
 		UserID:          req.UserInfo.UserID,
 		FaceURL:         req.UserInfo.FaceURL,
 		Nickname:        req.UserInfo.Nickname,
+		Ex:              req.UserInfo.Ex,
 	}
 	s.webhookClient.AsyncPost(ctx, cbReq.GetCallbackCommand(), cbReq, &cbapi.CallbackAfterUpdateUserInfoExResp{}, after)
 }

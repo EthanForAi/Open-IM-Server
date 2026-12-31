@@ -252,12 +252,12 @@ func TestUpdateUserInfo_CannotRaiseOwnLevel(t *testing.T) {
 	require.Equal(t, errs.NoPermissionError, usrCode(t, err))
 }
 
-// Users may call this for themselves, so they must not be able to raise their own level.
-func TestUpdateUserInfo_NeverWritesTheLevel(t *testing.T) {
+// Users may call this for themselves, so the level must not be written under any name.
+func TestUpdateUserInfo_DoesNotWriteTheLevel(t *testing.T) {
 	f := newUsrFixture(t)
-	_, err := f.srv.UpdateUserInfo(usrAs("alice"), &pbuser.UpdateUserInfoReq{UserInfo: &sdkws.UserInfo{UserID: "alice", Nickname: "Al", AppMangerLevel: constant.AppAdmin}})
+	_, err := f.srv.UpdateUserInfo(usrAs("alice"), &pbuser.UpdateUserInfoReq{UserInfo: &sdkws.UserInfo{UserID: "alice", Nickname: "x", AppMangerLevel: constant.AppAdmin}})
 	require.NoError(t, err)
-	require.Equal(t, []map[string]any{{"nickname": "Al"}}, f.store.updates)
+	require.Equal(t, []map[string]any{{"nickname": "x"}}, f.store.updates)
 }
 
 func TestUpdateUserInfoEx_ChangesOnlyGivenFields(t *testing.T) {
@@ -299,14 +299,15 @@ func TestUpdateUserInfoEx_ByAdminIsSentFromAdmin(t *testing.T) {
 	require.Equal(t, "alice", tips.UserID)
 }
 
-// KNOWN ISSUE, current behavior. SetGlobalRecvMessageOpt accepts 0 to 2, but the same option is not checked in a profile update.
-func TestKnownIssue_ProfileUpdateAcceptsInvalidReceiveOption(t *testing.T) {
-	f := newUsrFixture(t)
-	req := &pbuser.UpdateUserInfoExReq{UserInfo: &sdkws.UserInfoWithEx{UserID: "alice", GlobalRecvMsgOpt: wrapperspb.Int32(99)}}
-	require.NoError(t, checker.Validate(req))
-	_, err := f.srv.UpdateUserInfoEx(usrAs("alice"), req)
-	require.NoError(t, err)
-	require.EqualValues(t, 99, f.store.user("alice").GlobalRecvMsgOpt)
+func TestUpdateProfile_InvalidReceiveOption(t *testing.T) {
+	for _, opt := range []int32{99, 3, -1} {
+		f := newUsrFixture(t)
+		_, err := f.srv.UpdateUserInfoEx(usrAs("alice"), &pbuser.UpdateUserInfoExReq{UserInfo: &sdkws.UserInfoWithEx{UserID: "alice", GlobalRecvMsgOpt: wrapperspb.Int32(opt)}})
+		require.Equal(t, errs.ArgsError, usrCode(t, err))
+		_, err = f.srv.UpdateUserInfo(usrAs("alice"), &pbuser.UpdateUserInfoReq{UserInfo: &sdkws.UserInfo{UserID: "alice", GlobalRecvMsgOpt: opt}})
+		require.Equal(t, errs.ArgsError, usrCode(t, err))
+		require.Empty(t, f.store.updates)
+	}
 }
 
 // usrUpdates runs a test for the old and the new way to change a profile.
@@ -380,9 +381,7 @@ func TestUpdateProfile_WebhookCanReplaceFields(t *testing.T) {
 	})
 }
 
-// KNOWN ISSUE, current behavior. The update webhooks have a field "ex", but the server never fills it, so the receiver can neither check
-// nor record a new value. It must be "new", the value sent by the user.
-func TestKnownIssue_ProfileWebhooksOmitEx(t *testing.T) {
+func TestUpdateProfile_WebhooksGetEx(t *testing.T) {
 	usrUpdates(t, func(t *testing.T, before, after string, set func(f *usrFixture, id string) error) {
 		f := newUsrFixture(t)
 		f.srv.config.WebhooksConfig.BeforeUpdateUserInfo = config.BeforeConfig{Enable: true, Timeout: 5}
@@ -392,21 +391,19 @@ func TestKnownIssue_ProfileWebhooksOmitEx(t *testing.T) {
 		for _, command := range []string{before, after} {
 			hooks := f.hook(command)
 			require.Len(t, hooks, 1)
-			require.Empty(t, hooks[0]["ex"])
+			require.Equal(t, "new", hooks[0]["ex"])
 		}
 	})
 }
 
-// KNOWN ISSUE, current behavior. If the webhook replies with a field that the user did not change, the server writes through a nil pointer
-// and panics. The value from the webhook must be used, as in UpdateUserInfo.
-func TestKnownIssue_ProfileWebhookReplyWithOtherFieldPanics(t *testing.T) {
+func TestUpdateUserInfoEx_WebhookSetsFieldTheUserDidNotSend(t *testing.T) {
 	f := newUsrFixture(t)
 	f.srv.config.WebhooksConfig.BeforeUpdateUserInfoEx = config.BeforeConfig{Enable: true, Timeout: 5}
 	f.replies[cbapi.CallbackBeforeUpdateUserInfoExCommand] = `{"nickName":"Alice","ex":"checked"}`
-	require.Panics(t, func() {
-		_, _ = f.srv.UpdateUserInfoEx(usrAs("alice"), &pbuser.UpdateUserInfoExReq{UserInfo: &sdkws.UserInfoWithEx{UserID: "alice", Nickname: wrapperspb.String("Al")}})
-	})
-	require.Equal(t, "Alice", f.store.user("alice").Nickname)
+	_, err := f.srv.UpdateUserInfoEx(usrAs("alice"), &pbuser.UpdateUserInfoExReq{UserInfo: &sdkws.UserInfoWithEx{UserID: "alice", Nickname: wrapperspb.String("Al")}})
+	require.NoError(t, err)
+	got := f.store.user("alice")
+	require.Equal(t, []string{"Alice", "checked", "face-alice"}, []string{got.Nickname, got.Ex, got.FaceURL})
 }
 
 func TestUpdateProfile_ReportsWhenGroupsOrFriendsCannotBeTold(t *testing.T) {
@@ -420,9 +417,8 @@ func TestUpdateProfile_ReportsWhenGroupsOrFriendsCannotBeTold(t *testing.T) {
 	})
 }
 
-// KNOWN ISSUE, current behavior. If friends or groups cannot be told about a new nickname, the user gets an error, but the nickname is stored.
-// The retry finds nothing changed and tells nobody, so friends and group members keep the old nickname. The retry must tell them.
-func TestKnownIssue_RetryAfterFailureNeverTellsFriendsAndGroups(t *testing.T) {
+// The nickname is stored when friends or groups cannot be told, so the retry finds nothing changed. It must tell them anyway.
+func TestUpdateProfile_RetryTellsFriendsAndGroups(t *testing.T) {
 	usrUpdates(t, func(t *testing.T, _, _ string, set func(f *usrFixture, id string) error) {
 		f := newUsrFixture(t)
 		f.relations.err = errors.New("friend service down")
@@ -430,7 +426,9 @@ func TestKnownIssue_RetryAfterFailureNeverTellsFriendsAndGroups(t *testing.T) {
 		require.Equal(t, "new", f.store.user("alice").Nickname)
 		f.relations.err = nil
 		require.NoError(t, set(f, "alice"))
-		require.Len(t, f.relations.reqs, 1, "only the failed call")
+		require.Len(t, f.relations.reqs, 2)
+		require.Len(t, f.groups.reqs, 2)
+		require.Equal(t, "new", f.relations.reqs[1].NewUserInfo.Nickname)
 	})
 }
 
@@ -598,16 +596,21 @@ func TestUserRegister_WebhookCanReplaceUsers(t *testing.T) {
 	require.Equal(t, "Dave", f.store.user("dave").Nickname)
 }
 
-// KNOWN ISSUE, current behavior. The users returned by the register webhook skip every check. An ID with a colon, which the server rejects
-// because it breaks the Redis keys, is stored. The checks must run on the final list.
-func TestKnownIssue_UsersFromRegisterWebhookAreNotChecked(t *testing.T) {
-	f := newUsrFixture(t)
-	f.srv.config.WebhooksConfig.BeforeUserRegister = config.BeforeConfig{Enable: true, Timeout: 5}
-	f.replies[cbapi.CallbackBeforeUserRegisterCommand] = `{"users":[{"userID":"a:b"},{"userID":""}]}`
-	_, err := f.srv.UserRegister(usrAs("imAdmin"), &pbuser.UserRegisterReq{Users: []*sdkws.UserInfo{{UserID: "carol", Nickname: "Carol"}}})
-	require.NoError(t, err)
-	require.NotNil(t, f.store.user("a:b"))
-	require.NotNil(t, f.store.user(""))
+func TestUserRegister_UsersOfWebhookAreChecked(t *testing.T) {
+	for reply, code := range map[string]int{
+		`{"users":[{"userID":"dave"},{"userID":"a:b"}]}`:  errs.ArgsError,
+		`{"users":[{"userID":""}]}`:                       errs.ArgsError,
+		`{"users":[null]}`:                                errs.ArgsError,
+		`{"users":[{"userID":"dave"},{"userID":"dave"}]}`: errs.ArgsError,
+		`{"users":[{"userID":"alice"}]}`:                  servererrs.RegisteredAlreadyError,
+	} {
+		f := newUsrFixture(t)
+		f.srv.config.WebhooksConfig.BeforeUserRegister = config.BeforeConfig{Enable: true, Timeout: 5}
+		f.replies[cbapi.CallbackBeforeUserRegisterCommand] = reply
+		_, err := f.srv.UserRegister(usrAs("imAdmin"), &pbuser.UserRegisterReq{Users: []*sdkws.UserInfo{{UserID: "carol", Nickname: "Carol"}}})
+		require.Equal(t, code, usrCode(t, err), reply)
+		require.Len(t, f.store.users, 5, reply)
+	}
 }
 
 func TestSortQuery(t *testing.T) {

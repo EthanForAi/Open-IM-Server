@@ -13,6 +13,7 @@ import (
 	pbmsg "github.com/openimsdk/protocol/msg"
 	"github.com/openimsdk/protocol/sdkws"
 	"github.com/openimsdk/tools/errs"
+	"github.com/openimsdk/tools/utils/datautil"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -73,14 +74,20 @@ func TestGetConversationsHasReadAndMaxSeq_Failures(t *testing.T) {
 	}
 }
 
-// KNOWN ISSUE, current behavior. Conversation IDs from the request are not checked. Anybody can see how many messages
-// two other people exchanged and when the last one was sent. Conversations of others should be left out.
-func TestKnownIssue_MaxSeqOfOthersConversationIsVisible(t *testing.T) {
+// The max seq tells how many messages others exchanged, so their conversations are left out.
+func TestGetConversationsHasReadAndMaxSeq_ConversationsOfOthersAreLeftOut(t *testing.T) {
 	h := newReadMT(t)
-	resp, err := h.s.GetConversationsHasReadAndMaxSeq(h.ctx("carol"), &pbmsg.GetConversationsHasReadAndMaxSeqReq{UserID: "carol", ConversationIDs: []string{mtSingle}})
-	require.NoError(t, err)
-	require.Equal(t, int64(5), resp.Seqs[mtSingle].GetMaxSeq())
-	require.Equal(t, mtNow, resp.Seqs[mtSingle].GetMaxSeqTime())
+	h.world.addConv("carol", &pbconv.Conversation{ConversationID: "si_carol_olga", ConversationType: constant.SingleChatType, UserID: "olga"})
+	get := func(user string, ids ...string) []string {
+		resp, err := h.s.GetConversationsHasReadAndMaxSeq(h.ctx(user), &pbmsg.GetConversationsHasReadAndMaxSeqReq{UserID: "carol", ConversationIDs: ids})
+		require.NoError(t, err)
+		return datautil.Keys(resp.Seqs)
+	}
+	others := []string{mtSingle, mtGroup, "n_alice_bob", "n_g1", "n_alice_alice"}
+	own := []string{"si_carol_olga", "n_carol_olga", "n_carol_carol"}
+	require.Empty(t, get("carol", others...))
+	require.ElementsMatch(t, own, get("carol", append(own, others...)...))
+	require.ElementsMatch(t, append(own, others...), get("imAdmin", append(own, others...)...))
 }
 
 func TestSetConversationHasReadSeq(t *testing.T) {
@@ -193,15 +200,17 @@ func TestMarkMsgsAsRead_Refused(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// KNOWN ISSUE, current behavior. The last element is taken as the read position, not the largest one. Seqs in another
-// order leave the position too low, and a seq above the maximum is only noticed at the end of the list.
-func TestKnownIssue_MarkMsgsAsReadTakesLastSeqNotLargest(t *testing.T) {
+func TestMarkMsgsAsRead_SeqsInAnyOrder(t *testing.T) {
 	h := newReadMT(t)
-	_, err := h.s.MarkMsgsAsRead(h.ctx("bob"), &pbmsg.MarkMsgsAsReadReq{UserID: "bob", ConversationID: mtSingle, Seqs: []int64{5, 1}})
+	_, err := h.s.MarkMsgsAsRead(h.ctx("bob"), &pbmsg.MarkMsgsAsReadReq{UserID: "bob", ConversationID: mtSingle, Seqs: []int64{99, 1}})
+	require.True(t, errs.ErrArgs.Is(err), "%v", err)
+	require.Empty(t, h.store.written())
+	_, err = h.s.MarkMsgsAsRead(h.ctx("bob"), &pbmsg.MarkMsgsAsReadReq{UserID: "bob", ConversationID: mtSingle, Seqs: []int64{5, 1}})
 	require.NoError(t, err)
-	require.Equal(t, int64(1), h.store.readSeq(mtSingle, "bob"), "should be 5")
-	_, err = h.s.MarkMsgsAsRead(h.ctx("bob"), &pbmsg.MarkMsgsAsReadReq{UserID: "bob", ConversationID: mtSingle, Seqs: []int64{99, 1}})
-	require.NoError(t, err, "should be refused")
+	require.Equal(t, int64(5), h.store.readSeq(mtSingle, "bob"))
+	notes := h.notifications(constant.HasReadReceipt)
+	require.Len(t, notes, 1)
+	require.Equal(t, int64(5), mtTips[sdkws.MarkAsReadTips](t, notes[0]).HasReadSeq)
 }
 
 func TestMarkConversationAsRead_Single(t *testing.T) {
