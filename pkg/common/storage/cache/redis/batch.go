@@ -78,12 +78,12 @@ func batchGetCache2[K comparable, V any](ctx context.Context, rcClient *rocksCac
 	}
 	result := make([]*V, 0, len(findKeys))
 	for _, keys := range slotKeys {
-		indexCache, err := rcClient.GetClient().FetchBatch2(ctx, keys, expire, func(idx []int) (map[int]string, error) {
-			queryIds := make([]K, 0, len(idx))
-			idIndex := make(map[K]int)
-			for _, index := range idx {
-				id := keyId[keys[index]]
-				idIndex[id] = index
+		cached, err := rcClient.fetchBatch(ctx, keys, expire, func(keys []string) (map[string]string, error) {
+			queryIds := make([]K, 0, len(keys))
+			idKeys := make(map[K]string, len(keys))
+			for _, key := range keys {
+				id := keyId[key]
+				idKeys[id] = key
 				queryIds = append(queryIds, id)
 			}
 			values, err := fn(ctx, queryIds)
@@ -91,13 +91,9 @@ func batchGetCache2[K comparable, V any](ctx context.Context, rcClient *rocksCac
 				log.ZError(ctx, "batchGetCache query database failed", err, "keys", keys, "queryIds", queryIds)
 				return nil, err
 			}
-			if len(values) == 0 {
-				return map[int]string{}, nil
-			}
-			cacheIndex := make(map[int]string)
+			loaded := make(map[string]string, len(values))
 			for _, value := range values {
-				id := vId(value)
-				index, ok := idIndex[id]
+				key, ok := idKeys[vId(value)]
 				if !ok {
 					continue
 				}
@@ -106,14 +102,15 @@ func batchGetCache2[K comparable, V any](ctx context.Context, rcClient *rocksCac
 					log.ZError(ctx, "marshal failed", err)
 					return nil, err
 				}
-				cacheIndex[index] = string(bs)
+				loaded[key] = string(bs)
 			}
-			return cacheIndex, nil
+			return loaded, nil
 		})
 		if err != nil {
-			return nil, errs.WrapMsg(err, "FetchBatch2 failed")
+			return nil, err
 		}
-		for index, data := range indexCache {
+		for _, key := range keys {
+			data := cached[key]
 			if data == "" {
 				continue
 			}
@@ -122,7 +119,7 @@ func batchGetCache2[K comparable, V any](ctx context.Context, rcClient *rocksCac
 				return nil, errs.WrapMsg(err, "Unmarshal failed")
 			}
 			if cb, ok := any(&value).(BatchCacheCallback[K]); ok {
-				cb.BatchCache(keyId[keys[index]])
+				cb.BatchCache(keyId[key])
 			}
 			result = append(result, &value)
 		}

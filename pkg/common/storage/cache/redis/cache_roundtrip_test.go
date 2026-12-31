@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,8 @@ type memRedis struct {
 	hashes    map[string]map[string]string
 	published []string
 	failEval  bool
+	// loseAnswer makes the next script with this text take effect, but answer with an error.
+	loseAnswer string
 }
 
 func newMemRedis() *memRedis { return &memRedis{hashes: map[string]map[string]string{}} }
@@ -46,21 +49,30 @@ func (r *memRedis) hash(key string) map[string]string {
 	return r.hashes[key]
 }
 
-// lock returns the cached value and "LOCKED" when the caller has to read the database.
-func (r *memRedis) lock(key, owner string) []any {
+// lock returns the cached value and "LOCKED" when the caller has to read the database. For a key that somebody else
+// has locked it returns the end of that lock instead.
+func (r *memRedis) lock(key, now, until, owner string) []any {
 	h := r.hash(key)
-	value, cached := h["value"]
-	var res any
-	if cached {
-		res = value
+	var value, lockUntil any
+	if v, ok := h["value"]; ok {
+		value = v
 	}
-	if h["lockUntil"] == "0" || !cached {
-		h["lockUntil"], h["lockOwner"] = "9999999999", owner
-		return []any{res, "LOCKED"}
+	if v, ok := h["lockUntil"]; ok {
+		lockUntil = v
 	}
-	return []any{res, nil}
+	if seconds(h["lockUntil"]) < seconds(now) && lockUntil != nil || lockUntil == nil && value == nil {
+		h["lockUntil"], h["lockOwner"] = until, owner
+		return []any{value, "LOCKED"}
+	}
+	return []any{value, lockUntil}
 }
 
+func seconds(s string) int64 {
+	n, _ := strconv.ParseInt(s, 10, 64)
+	return n
+}
+
+// store does nothing when the key was deleted or locked by somebody else in the meantime.
 func (r *memRedis) store(key, value, owner string) {
 	h := r.hash(key)
 	if h["lockOwner"] != owner {
@@ -71,39 +83,88 @@ func (r *memRedis) store(key, value, owner string) {
 	delete(h, "lockOwner")
 }
 
+func (r *memRedis) unlock(key, owner string) {
+	if h := r.hash(key); h["lockOwner"] == owner {
+		h["lockUntil"] = "0"
+		delete(h, "lockOwner")
+	}
+}
+
 func (r *memRedis) Eval(ctx context.Context, script string, keys []string, args ...any) *redis.Cmd {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cmd := redis.NewCmd(ctx)
+	if err := ctx.Err(); err != nil {
+		cmd.SetErr(err)
+		return cmd
+	}
 	if r.failEval {
 		cmd.SetErr(errCacheTest)
 		return cmd
 	}
-	argv := args[0].([]any)
+	argv := make([]string, 0, len(args))
+	for _, arg := range args {
+		if list, ok := arg.([]any); ok { // rockscache passes one list
+			for _, arg := range list {
+				argv = append(argv, fmt.Sprint(arg))
+			}
+			continue
+		}
+		argv = append(argv, fmt.Sprint(arg))
+	}
 	switch {
-	case strings.Contains(script, "luaGetBatch"):
+	case strings.Contains(script, "lockMissing"):
 		res := []any{}
 		for _, key := range keys {
-			res = append(res, r.lock(key, argv[2].(string)))
+			item := r.lock(key, argv[0], argv[1], argv[2])
+			switch {
+			case item[1] == "LOCKED":
+				res = append(res, []any{"locked", ""})
+			case item[1] != nil:
+				res = append(res, []any{"busy", ""})
+			default:
+				res = append(res, []any{"found", item[0]})
+			}
 		}
 		cmd.SetVal(res)
-	case strings.Contains(script, "luaGet"):
-		cmd.SetVal(r.lock(keys[0], argv[2].(string)))
-	case strings.Contains(script, "luaSetBatch"):
+	case strings.Contains(script, "storeLocked"):
 		for i, key := range keys {
-			r.store(key, argv[i+1].(string), argv[0].(string))
+			r.store(key, argv[i+1], argv[0])
 		}
+	case strings.Contains(script, "luaGet"):
+		cmd.SetVal(r.lock(keys[0], argv[0], argv[1], argv[2]))
 	case strings.Contains(script, "luaSet"):
-		r.store(keys[0], argv[0].(string), argv[1].(string))
-	case strings.Contains(script, "luaUnlock"), strings.Contains(script, "delete"), strings.Contains(script, "luaDeleteBatch"):
+		r.store(keys[0], argv[0], argv[1])
+	case strings.Contains(script, "luaUnlock"), strings.Contains(script, "unlockBatch"):
+		for _, key := range keys {
+			r.unlock(key, argv[0])
+		}
+	case strings.Contains(script, "delete"), strings.Contains(script, "luaDeleteBatch"):
 		for _, key := range keys {
 			r.hash(key)["lockUntil"] = "0"
+			delete(r.hash(key), "lockOwner")
 		}
 	default:
 		panic("unknown script: " + script)
 	}
+	if r.loseAnswer != "" && strings.Contains(script, r.loseAnswer) {
+		r.loseAnswer = ""
+		cmd.SetErr(errCacheTest)
+	}
 	return cmd
 }
+
+// EvalSha knows no script, so that the callers send the text.
+func (r *memRedis) EvalSha(ctx context.Context, _ string, _ []string, _ ...any) *redis.Cmd {
+	cmd := redis.NewCmd(ctx)
+	cmd.SetErr(noScriptError{})
+	return cmd
+}
+
+type noScriptError struct{}
+
+func (noScriptError) Error() string { return "NOSCRIPT No matching script" }
+func (noScriptError) RedisError()   {}
 
 func (r *memRedis) Del(ctx context.Context, keys ...string) *redis.IntCmd {
 	r.mu.Lock()
