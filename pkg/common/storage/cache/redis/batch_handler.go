@@ -116,7 +116,8 @@ func getCache[T any](ctx context.Context, rcClient *rocksCacheClient, key string
 	}
 	var t T
 	var write bool
-	v, err := rcClient.GetClient().Fetch2(ctx, key, expire, func() (s string, err error) {
+	// Fetch2 also unlocks the key with its context. After a cancelled request the key would stay locked.
+	v, err := rcClient.GetClient().Fetch2(context.WithoutCancel(ctx), key, expire, func() (s string, err error) {
 		t, err = fn(ctx)
 		if err != nil {
 			//log.ZError(ctx, "getCache query database failed", err, "key", key)
